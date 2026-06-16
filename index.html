@@ -411,7 +411,7 @@ function Demo(host,o){
 
   const cx=canvas.getContext('2d');
   let W=0,H=0,dpr=Math.min(window.devicePixelRatio||1,2.5);
-  function resize(){const cw=stage.clientWidth-32; W=cw; H=Math.round(cw*(o.aspect||0.5));
+  function resize(){const cw=Math.max(0,stage.clientWidth-32); W=cw; H=Math.round(cw*(o.aspect||0.5));
     canvas.style.height=H+'px';
     canvas.width=Math.round(W*dpr);canvas.height=Math.round(H*dpr);
     cx.setTransform(dpr,0,0,dpr,0,0);}
@@ -439,7 +439,8 @@ function Demo(host,o){
       canvas.addEventListener('pointerdown',e=>{down=true;canvas.setPointerCapture(e.pointerId);h.down&&h.down(rel(e));});
       canvas.addEventListener('pointermove',e=>{const p=rel(e);h.move&&h.move(p,down);});
       window.addEventListener('pointerup',e=>{if(down){down=false;h.up&&h.up();}});},
-    loop(fn){let raf;const tick=t=>{fn(t/1000);raf=requestAnimationFrame(tick);};raf=requestAnimationFrame(tick);
+    loop(fn){let raf;const tick=t=>{if(W>0&&H>0){try{fn(t/1000);}catch(e){console.error('demo loop error:',e);}}
+        raf=requestAnimationFrame(tick);};raf=requestAnimationFrame(tick);   // resilient: a bad frame (e.g. 0-width) never kills the loop
       api._stops.push(()=>cancelAnimationFrame(raf));},
     _stops:[]};
 
@@ -461,6 +462,27 @@ function arrow(ctx,x1,y1,x2,y2,col,w){ctx.strokeStyle=col;ctx.fillStyle=col;ctx.
 function glowText(ctx,t,x,y,col,size,align){ctx.save();ctx.font=(size||14)+'px ui-monospace,Menlo,monospace';
   ctx.textAlign=align||'left';ctx.textBaseline='middle';ctx.shadowColor=col;ctx.shadowBlur=8;
   ctx.fillStyle=col;ctx.fillText(t,x,y);ctx.restore();}
+/* ---- standard component symbols (any orientation) — p,q are [x,y] endpoints ---- */
+// resistor: a box on the wire p→q (optionally shifted perpendicular by `off`), with leads + label
+function rRes(ctx,p,q,lab,col,off){off=off||0;col=col||CO.neon;
+  const dx=q[0]-p[0],dy=q[1]-p[1],L=Math.hypot(dx,dy)||1,ux=dx/L,uy=dy/L,nx=-uy,ny=ux;
+  const a=[p[0]+nx*off,p[1]+ny*off],b=[q[0]+nx*off,q[1]+ny*off],mx=(a[0]+b[0])/2,my=(a[1]+b[1])/2;
+  const bl=Math.min(17,L*0.34);
+  ctx.strokeStyle=col;ctx.lineWidth=1.6;
+  if(off){ctx.beginPath();ctx.moveTo(p[0],p[1]);ctx.lineTo(a[0],a[1]);ctx.moveTo(q[0],q[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();}
+  ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(mx-ux*bl,my-uy*bl);ctx.moveTo(mx+ux*bl,my+uy*bl);ctx.lineTo(b[0],b[1]);ctx.stroke();
+  ctx.save();ctx.translate(mx,my);ctx.rotate(Math.atan2(dy,dx));ctx.lineWidth=2;ctx.strokeStyle=col;ctx.strokeRect(-bl,-7,2*bl,14);ctx.restore();
+  if(lab)glowText(ctx,lab,mx+nx*17,my+ny*17,col,11,'center');
+  return [mx,my];}
+// cell: long thin plate (+) toward p, short thick plate (−) toward q; plates ⟂ to the wire
+function rCell(ctx,p,q,lab,col){
+  const dx=q[0]-p[0],dy=q[1]-p[1],L=Math.hypot(dx,dy)||1,ux=dx/L,uy=dy/L,nx=-uy,ny=ux,mx=(p[0]+q[0])/2,my=(p[1]+q[1])/2;
+  ctx.strokeStyle=CO.ink;ctx.lineWidth=1.5;
+  ctx.beginPath();ctx.moveTo(p[0],p[1]);ctx.lineTo(mx-ux*5,my-uy*5);ctx.moveTo(mx+ux*5,my+uy*5);ctx.lineTo(q[0],q[1]);ctx.stroke();
+  ctx.lineWidth=1.6;ctx.beginPath();ctx.moveTo(mx-ux*5+nx*11,my-uy*5+ny*11);ctx.lineTo(mx-ux*5-nx*11,my-uy*5-ny*11);ctx.stroke();   // long thin (+)
+  ctx.lineWidth=4;ctx.beginPath();ctx.moveTo(mx+ux*5+nx*6,my+uy*5+ny*6);ctx.lineTo(mx+ux*5-nx*6,my+uy*5-ny*6);ctx.stroke();         // short thick (−)
+  if(lab)glowText(ctx,lab,mx+nx*16,my+ny*16,col||CO.def,11,'center');
+  return [mx,my];}
 
 /* ============================================================
    Section registry + router
@@ -641,34 +663,38 @@ section({id:'wire',n:3,day:'LECTURE 1 · what is current',title:'Current in a Wi
       let cur=3;
       api.slider({label:'current i',min:1,max:6,step:1,value:3,fmt:v=>v+' A',on:v=>cur=v});
       const c1=api.chip('i₁'),c2=api.chip('i₂'),c3=api.chip('i₃'),
-            j1=api.chip('J₁','vec'),j2=api.chip('J₂','vec'),j3=api.chip('J₃','vec');
+            j1=api.chip('J₁ ÷J_A','vec'),j2=api.chip('J₂ ÷J_A','vec'),j3=api.chip('J₃ ÷J_A','vec');
       // wire profile: half-thickness at x
       const prof=x=>{const W=api.W,H=api.H;const r=0.30-0.17*Math.sin(x/W*Math.PI*0.9);return H*r;};
-      let phase=0;
+      let parts=[];
       const secs=[0.22,0.5,0.78];
       api.loop(dt=>{const ctx=api.ctx,W=api.W,H=api.H,mid=H*0.5;ctx.clearRect(0,0,W,H);
-        phase+=dt*cur*26;
         // wire body
         ctx.beginPath();ctx.moveTo(0,mid-prof(0));
         for(let x=0;x<=W;x+=6)ctx.lineTo(x,mid-prof(x));
         for(let x=W;x>=0;x-=6)ctx.lineTo(x,mid+prof(x));
         ctx.closePath();ctx.fillStyle='rgba(232,255,42,.05)';ctx.strokeStyle=CO.neon;ctx.lineWidth=1.6;ctx.fill();ctx.stroke();
-        // flowing charges (count proportional to current, density adapts so flux equal)
-        const N=Math.round(cur*16);
-        for(let k=0;k<N;k++){const x=((phase*1.0+k*(W/N))% (W+0));const a=prof(x);
-          const y=mid-a+ (k*53%1000)/1000*2*a;
-          ctx.fillStyle=CO.vec;ctx.globalAlpha=.9;ctx.beginPath();ctx.arc(x,y,2.6,0,7);ctx.fill();}
+        // flowing charges: count ∝ current, and SPEED ∝ 1/area, so the drift speeds UP in the thin neck (A·v_d const)
+        const N=Math.round(cur*16), aRef=H*0.30;          // aRef = half-thickness at the fattest section
+        while(parts.length<N)parts.push({x:Math.random()*W,yf:Math.random()});
+        if(parts.length>N)parts.length=N;
+        parts.forEach(o=>{const a=prof(o.x);
+          o.x+=dt*cur*26*(aRef/a);                        // faster where the wire is thin
+          if(o.x>W)o.x-=W;
+          const y=mid-a+o.yf*2*a;
+          ctx.fillStyle=CO.vec;ctx.globalAlpha=.9;ctx.beginPath();ctx.arc(o.x,y,2.6,0,7);ctx.fill();});
         ctx.globalAlpha=1;
-        // sections + bars
+        // sections + readouts
         const labels=['A','B','C'];const Js=[];
         secs.forEach((sx,k)=>{const x=W*sx,a=prof(x);
           ctx.strokeStyle=CO.def;ctx.setLineDash([4,4]);ctx.lineWidth=1.6;
           ctx.beginPath();ctx.moveTo(x,mid-a-6);ctx.lineTo(x,mid+a+6);ctx.stroke();ctx.setLineDash([]);
           glowText(ctx,labels[k],x,mid-a-16,CO.def,13,'center');
-          const area=a*2; Js.push(cur/area*100);
+          Js.push(cur/(2*a));                             // J = i/A, area ∝ local thickness
         });
         c1.set(cur+' A');c2.set(cur+' A');c3.set(cur+' A');
-        j1.set(Js[0].toFixed(1));j2.set(Js[1].toFixed(1));j3.set(Js[2].toFixed(1));
+        const jref=Js[0];                                 // report each J relative to fat section A (viewport-independent)
+        j1.set('×'+(Js[0]/jref).toFixed(2));j2.set('×'+(Js[1]/jref).toFixed(2));j3.set('×'+(Js[2]/jref).toFixed(2));
       });
     }});
 
@@ -736,59 +762,64 @@ section({id:'drift',n:5,day:'LECTURE 1 · what is current',title:'Drift Velocity
     s.append(B.deriv([
       ['#$e$ = charge on carrier, $m$ = mass, $E$ = field, $\\tau$ = relaxation time'],
       ['#$\\tau$ = average time between two consecutive collisions of a carrier'],
+      ['\\tau=\\dfrac{t_1+t_2+\\cdots+t_N}{N}','the relaxation (mean free) time — averaged over the $N$ collisions, as the electron zig-zags off the Cu ion cores'],
       ['#For +ve carriers $\\vec v_d\\uparrow\\uparrow\\vec E$; for −ve carriers $\\vec v_d$ points <b>opposite</b> to $\\vec E$'],
     ]));
 
     Demo(s,{title:'Electron in a lattice — thermal zig-zag vs drift',tag:'★ the key picture',aspect:0.56,build(api){
-      let E=0, tau=0.5, vth=1, N=24;
-      let elec=[]; let started=false;
+      let E=0, tau=0.5, vth=1, N=60;
+      let elec=[];
+      // each electron carries a THERMAL velocity (re-randomised at every collision);
+      // the slow drift is added on top — superposition, exactly as NCERT presents it.
       function reset(){elec=[];for(let k=0;k<N;k++){const ang=Math.random()*7;
-        elec.push({x:Math.random(),y:Math.random(),vx:Math.cos(ang)*vth,vy:Math.sin(ang)*vth,
-          tx:[], cd:Math.random()*tau});}}
+        elec.push({x:Math.random(),y:Math.random(),tvx:Math.cos(ang)*vth,tvy:Math.sin(ang)*vth,
+          tx:[], cd:tau*(0.4+Math.random())});}}
       reset();
       api.seg({label:'field',value:0,opts:[{t:'E = 0',v:0},{t:'E on →',v:1},{t:'strong E ⟶',v:2}],on:v=>{E=v;}});
       api.slider({label:'relaxation time τ',min:0.15,max:1.0,step:0.05,value:0.5,fmt:v=>v.toFixed(2),on:v=>tau=v});
       api.slider({label:'thermal speed',min:0.4,max:1.6,step:0.1,value:1,fmt:v=>v.toFixed(1)+'×10⁶',on:v=>vth=v});
       api.btn({t:'⟳ reset',on:reset});
-      const cvd=api.chip('measured v_d','key'),cth=api.chip('theory (eE/m)τ','vec'),cr=api.chip('thermal/drift');
+      const cvd=api.chip('measured v_d','key'),cth=api.chip('theory (eE/m)τ','vec'),cr=api.chip('thermal : drift');
       let meanvx=0;
-      api.loop(dt=>{const d=Math.min(dt&&0.016,0.016)||0.016; // fixed step
-        const ctx=api.ctx,W=api.W,H=api.H;ctx.clearRect(0,0,W,H);
+      api.loop(()=>{const ctx=api.ctx,W=api.W,H=api.H;ctx.clearRect(0,0,W,H);
+        const dts=0.08;                       // sim-time per frame — lively enough to SEE the zig-zag
         const pad=16, gw=W-pad*2, gh=H-pad*2;
-        // ion lattice
-        ctx.fillStyle='rgba(255,159,28,.25)';
+        // ion lattice (fixed positive cores the electrons scatter among)
+        ctx.fillStyle='rgba(255,159,28,.32)';
         const cols=10, rows=6;
         for(let i=0;i<=cols;i++)for(let j=0;j<=rows;j++){const x=pad+gw*i/cols,y=pad+gh*j/rows;
-          ctx.beginPath();ctx.arc(x,y,2.2,0,7);ctx.fill();}
-        // field arrow
-        if(E>0){ctx.globalAlpha=.5;arrow(ctx,W*0.5-40*E,12,W*0.5+40*E,12,CO.neon,2);ctx.globalAlpha=1;
+          ctx.beginPath();ctx.arc(x,y,2.4,0,7);ctx.fill();}
+        // field arrow — E points +x (to the right)
+        if(E>0){ctx.globalAlpha=.55;arrow(ctx,W*0.5-40*E,12,W*0.5+40*E,12,CO.neon,2);ctx.globalAlpha=1;
           glowText(ctx,'E',W*0.5+44*E,12,CO.neon,13,'left');}
-        const accel=(E)*0.9; // a = eE/m (units)
+        const accel=E*0.30;                    // a = eE/m  (kept small so drift ≪ thermal speed)
+        const vdrift=-accel*tau;               // electron is −ve ⇒ v_d = −(eE/m)τ, OPPOSITE to E
         let sx=0;
         elec.forEach(o=>{
-          o.cd-=d;
-          if(o.cd<=0){const ang=Math.random()*7;o.vx=Math.cos(ang)*vth;o.vy=Math.sin(ang)*vth;o.cd=tau*(0.5+Math.random());}
-          o.vx+=accel*d*8; // drift kick (−ve carrier drifts +x for E→ since we fold the sign in visual)
-          o.x+=o.vx*d*0.06;o.y+=o.vy*d*0.06;
-          if(o.x>1){o.x-=1;}if(o.x<0){o.x+=1;}if(o.y>1)o.y-=1;if(o.y<0)o.y+=1;
-          o.tx.push([o.x,o.y]);if(o.tx.length>26)o.tx.shift();
-          // draw trail
-          ctx.strokeStyle='rgba(52,216,238,.30)';ctx.lineWidth=1;ctx.beginPath();
-          o.tx.forEach((p,i)=>{const X=pad+p[0]*gw,Y=pad+p[1]*gh;i?ctx.lineTo(X,Y):ctx.moveTo(X,Y);});ctx.stroke();
+          o.cd-=dts;
+          if(o.cd<=0){const ang=Math.random()*7;o.tvx=Math.cos(ang)*vth;o.tvy=Math.sin(ang)*vth;o.cd=tau*(0.4+Math.random());}
+          const vx=o.tvx+vdrift, vy=o.tvy;     // total = thermal zig-zag + steady drift
+          o.x+=vx*dts*0.10;o.y+=vy*dts*0.10;
+          if(o.x>1)o.x-=1;if(o.x<0)o.x+=1;if(o.y>1)o.y-=1;if(o.y<0)o.y+=1;
+          o.tx.push([o.x,o.y]);if(o.tx.length>48)o.tx.shift();
+          // trail (pen-up across wrap jumps so no streaks)
+          ctx.strokeStyle='rgba(52,216,238,.32)';ctx.lineWidth=1;ctx.beginPath();
+          o.tx.forEach((p,i)=>{const X=pad+p[0]*gw,Y=pad+p[1]*gh;
+            if(i&&Math.abs(p[0]-o.tx[i-1][0])<0.5&&Math.abs(p[1]-o.tx[i-1][1])<0.5)ctx.lineTo(X,Y);else ctx.moveTo(X,Y);});
+          ctx.stroke();
           const X=pad+o.x*gw,Y=pad+o.y*gh;
           ctx.fillStyle=CO.vec;ctx.shadowColor=CO.vec;ctx.shadowBlur=7;
-          ctx.beginPath();ctx.arc(X,Y,3.2,0,7);ctx.fill();ctx.shadowBlur=0;
-          sx+=o.vx;
+          ctx.beginPath();ctx.arc(X,Y,3.0,0,7);ctx.fill();ctx.shadowBlur=0;
+          sx+=vx;
         });
-        meanvx=meanvx*0.9+(sx/elec.length)*0.1;
-        // drift readout arrow (centre)
-        const vdpix=meanvx*70;
+        meanvx=meanvx*0.95+(sx/elec.length)*0.05;   // average over the ensemble: thermal parts cancel, leaving the steady drift
+        // measured drift arrow — meanvx<0 when E>0 ⇒ arrow points LEFT, opposite E ✓
+        const vdpix=meanvx*180;
         arrow(ctx,W*0.5,H-20,W*0.5+vdpix,H-20,CO.key,3);
         glowText(ctx,'v_d',W*0.5+vdpix+(vdpix>=0?6:-6),H-20,CO.key,12,vdpix>=0?'left':'right');
-        const theory=accel*8*tau; // a·τ in same units as vx
-        cvd.set(Math.abs(meanvx).toFixed(2));
-        cth.set(Math.abs(theory).toFixed(2));
-        cr.set(vth>0?Math.round(vth/Math.max(Math.abs(meanvx),0.001))+' : 1':'—');
+        cvd.set(Math.abs(meanvx).toFixed(3));
+        cth.set(Math.abs(vdrift).toFixed(3));
+        cr.set(E>0?Math.round(vth/Math.max(Math.abs(vdrift),1e-3))+' : 1':'∞ : 1  (no drift)');
       });
     }});
 
@@ -803,6 +834,7 @@ section({id:'neavd',n:6,day:'LECTURE 2 · DRIFT TO OHM',title:'i = neAv_d ,  J =
   crumb:'Slab derivation · $n$ = carriers per unit volume',
   build(s,B){
     s.append(B.lead('Connect the microscopic drift to the measurable current. Let $n$ = number of free carriers per unit volume, each of charge $e$, drifting at $v_d$ through area $A$.'));
+    s.append(B.defn('Two length scales (distance vs displacement)','In a time $T_0$ a carrier covers an enormous zig-zag <b>distance</b> $=v_{th}\\,T_0$ (set by the thermal speed $\\sim10^6$ m/s), but its net <b>displacement</b> along the wire is tiny: $=v_d\\,T_0$. The drift velocity is just that average displacement per unit time: $\\;\\langle\\vec v_d\\rangle=\\dfrac{\\Delta\\vec r}{\\Delta t}$. Only the displacement carries current.'));
     s.append(B.deriv([
       ['dV = (v_d\\,dt)\\,A','volume of the slab swept in time $dt$'],
       ['dQ = e\\,n\\,(v_d\\,dt\\,A)','charge in that slab = $e\\times$(carriers in it)'],
@@ -810,7 +842,7 @@ section({id:'neavd',n:6,day:'LECTURE 2 · DRIFT TO OHM',title:'i = neAv_d ,  J =
     ]));
     s.append(B.key('i=neAv_d\\qquad \\vec J=ne\\,\\vec v_d','real def'));
     s.append(B.p('$\\vec J=ne\\vec v_d$ is the <b>real</b> definition of current density '+B.ratta('Board')+'. Current through a surface is the flux of $\\vec J$: $\\;i=\\displaystyle\\int \\vec J\\cdot d\\vec A$.'));
-    s.append(B.defn('Carrier density n for copper','One free electron per atom ⟹ $n=\\dfrac{d\\,N_A}{M}\\approx 8.5\\times10^{28}\\ \\text{m}^{-3}$ — enormous, which is exactly why $v_d$ can be tiny (mm/s) yet carry amperes.'));
+    s.append(B.defn('Carrier density n','Free electrons = (valency $z$) × (number of atoms), and atoms $=\\dfrac{\\text{mass}}{M}N_A$, so $\\;n=\\dfrac{z\\,d\\,N_A}{M}$. For copper $z=1$ (one free electron per atom): $\\;n=\\dfrac{d\\,N_A}{M}\\approx 8.5\\times10^{28}\\ \\text{m}^{-3}$ — enormous, which is exactly why $v_d$ can be tiny (mm/s) yet carry amperes.'));
 
     Demo(s,{title:'The swept slab — counting charge',tag:'dQ = neAv_d·dt',aspect:0.46,build(api){
       let n=5, A=4, vd=3;
@@ -862,9 +894,54 @@ section({id:'ohm',n:7,day:'LECTURE 2 · DRIFT TO OHM',title:"Ohm's Law",
       ['\\vec E=\\rho\\,\\vec J','define resistivity $\\rho$'],
     ]));
     s.append(B.key('\\vec E=\\rho\\vec J\\qquad \\rho=\\dfrac{m}{ne^2\\tau}','Ohm'));
-    s.append(B.p('Ohm\'s law is the statement that $\\rho$ is a <b>constant</b> (independent of $E$) — so $E\\propto J$. Substances obeying it are <b>Ohmic</b> (mainly metals).'));
+    s.append(B.p('The reciprocal of resistivity is the <b>conductivity</b> $\\sigma$, giving the equivalent local form of Ohm\'s law:'));
+    s.append(B.key('\\sigma=\\dfrac1\\rho\\qquad \\vec J=\\sigma\\vec E','conductivity'));
+    s.append(B.p('Ohm\'s law is the statement that $\\rho$ (and $\\sigma$) is a <b>constant</b> (independent of $E$) — so $E\\propto J$. Substances obeying it are <b>Ohmic</b> (mainly metals).'));
     s.append(B.defn('Temperature dependence','In a metal $n,e,m$ are fixed. Heat it: ions vibrate more, collisions get more frequent, $\\tau\\downarrow$, so $\\rho\\uparrow$.'));
     s.append(B.eqc('\\rho_T=\\rho_0\\,(1+\\alpha\\,\\Delta T)'));
+
+    s.append(B.h('<div style="font-family:var(--hand);color:var(--def);font-size:19px;margin:22px 0 4px">Application of Ohm\'s law — the field inside a conductor</div>'));
+    s.append(B.p('A steady current needs a field $\\vec E=\\rho\\vec J$ <i>inside</i> the conductor — yet the net charge in the <b>bulk</b> is zero. Take any closed surface inside a uniform Ohmic substance:'));
+    s.append(B.deriv([
+      ['\\oint\\vec J\\cdot d\\vec A=0','steady current ⟹ no charge accumulates inside'],
+      ['\\oint\\dfrac{\\vec E}{\\rho}\\cdot d\\vec A=0','put $\\vec J=\\vec E/\\rho$'],
+      ['\\oint\\vec E\\cdot d\\vec A=0','$\\rho$ is uniform — pull it out of the integral'],
+      ['\\dfrac{q_{in}}{\\varepsilon_0}=0\\ \\Rightarrow\\ q_{in}=0','Gauss’s law'],
+    ]));
+    s.append(B.key('\\rho_q=0\\ \\text{ inside a uniform Ohmic conductor (steady current)}','ρ_q = 0'));
+    s.append(B.p('So any excess charge lives only on the <b>surface</b> and at <b>junctions</b>. At an interface of two materials $\\rho_1\\,|\\,\\rho_2$ carrying the same $\\vec J$, the field jumps ($E=\\rho J$), so charge must collect on the interface. A Gaussian pillbox straddling it gives:'));
+    s.append(B.deriv([
+      ['\\oint\\vec E\\cdot d\\vec A=(E_2-E_1)A=\\dfrac{\\sigma_q\\,A}{\\varepsilon_0}','only the two flat faces contribute'],
+      ['(\\rho_2-\\rho_1)\\,J=\\dfrac{\\sigma_q}{\\varepsilon_0}','put $E=\\rho J$ on each side'],
+    ]));
+    s.append(B.key('\\sigma_q=(\\rho_2-\\rho_1)\\,J\\,\\varepsilon_0','junction charge'));
+
+    Demo(s,{title:'Charge at a junction of two materials',tag:'σ_q = (ρ₂−ρ₁)Jε₀',aspect:0.46,build(api){
+      let r1=1, r2=3, J=3;
+      api.slider({label:'ρ₁ (left)',min:1,max:5,step:1,value:1,fmt:v=>v+' ·',on:v=>r1=v});
+      api.slider({label:'ρ₂ (right)',min:1,max:5,step:1,value:3,fmt:v=>v+' ·',on:v=>r2=v});
+      api.slider({label:'current density J',min:1,max:5,step:1,value:3,fmt:v=>v+' ·',on:v=>J=v});
+      const cE=api.chip('E₁ , E₂','vec'),cQ=api.chip('interface charge','key');
+      api.loop(()=>{const ctx=api.ctx,W=api.W,H=api.H,mid=H*0.5,xc=W*0.5;ctx.clearRect(0,0,W,H);
+        const top=mid-H*0.28, bot=mid+H*0.22;
+        ctx.fillStyle='rgba(232,255,42,.05)';ctx.fillRect(0,top,xc,bot-top);
+        ctx.fillStyle='rgba(52,216,238,.06)';ctx.fillRect(xc,top,W-xc,bot-top);
+        ctx.strokeStyle=CO.neon;ctx.lineWidth=1.6;ctx.strokeRect(0,top,W,bot-top);
+        glowText(ctx,'ρ₁ = '+r1,xc*0.5,top-10,CO.neon,12,'center');glowText(ctx,'ρ₂ = '+r2,xc+(W-xc)*0.5,top-10,CO.vec,12,'center');
+        // field arrows (E = ρJ): longer where ρ is larger
+        const E1=r1*J, E2=r2*J, sc=Math.min(9, (W*0.20)/Math.max(E1,E2,1));
+        [[xc*0.5,E1,CO.neon],[xc+(W-xc)*0.5,E2,CO.vec]].forEach(([x,E,col])=>{
+          for(let y=top+22;y<bot-6;y+=26){arrow(ctx,x-E*sc*0.5,y,x+E*sc*0.5,y,col,1.8);}});
+        glowText(ctx,'E = ρJ  (longer arrow = stronger field)',W*0.5,bot+16,CO.muted,11,'center');
+        // interface surface charge
+        const sigma=(r2-r1)*J, sign=sigma>0?'+':(sigma<0?'−':'0'), col=sigma>0?CO.key:(sigma<0?CO.vec:CO.muted);
+        ctx.strokeStyle=col;ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(xc,top);ctx.lineTo(xc,bot);ctx.stroke();
+        if(sigma!==0)for(let y=top+14;y<bot-4;y+=22){ctx.fillStyle=col;ctx.beginPath();ctx.arc(xc,y,5,0,7);ctx.fill();
+          glowText(ctx,sign,xc,y+0.5,'#02060a',11,'center');}
+        cE.set(E1.toFixed(0)+' , '+E2.toFixed(0)+'   (E=ρJ)');
+        cQ.set(sigma===0?'none (ρ₁=ρ₂)':sign+'  σ_q '+(sigma>0?'> 0':'< 0')+'  on the interface');
+      });
+    }});
 
     Demo(s,{title:'V–I characteristic & ρ(T)',tag:'Ohmic vs heated',aspect:0.5,build(api){
       let mode='ohmic', T=0;
@@ -911,17 +988,21 @@ section({id:'ohm',n:7,day:'LECTURE 2 · DRIFT TO OHM',title:"Ohm's Law",
 section({id:'resist',n:8,day:'LECTURE 3 · RESISTANCE',title:'Resistance of a Wire',
   crumb:'$R=\\dfrac{\\rho l}{A}$ · $V=iR$ is a definition · $R\\propto l^2$ on stretching',
   build(s,B){
-    s.append(B.lead('Integrate $\\vec E=\\rho\\vec J$ along a uniform wire of length $l$, area $A$, carrying current $i$:'));
+    s.append(B.lead('Integrate the local law $\\vec E=\\rho\\vec J$ along the wire. Along the current $d\\vec r\\uparrow\\uparrow\\vec J$, and for an Ohmic substance $\\vec E\\uparrow\\uparrow\\vec J$ with $E=-\\dfrac{dV}{dr}$, so $\\vec E\\cdot d\\vec r=\\rho\\,\\vec J\\cdot d\\vec r=\\rho\\dfrac{i}{A}\\,dr$:'));
     s.append(B.deriv([
-      ['\\int E\\,dl=\\int \\rho\\,\\dfrac{i}{A}\\,dl','put $E=\\rho J,\\ J=i/A$'],
-      ['V=i\\,\\dfrac{\\rho l}{A}','$E,\\rho,i,A$ uniform'],
-      ['R=\\dfrac{\\rho l}{A}','define $R=V/i$'],
+      ['-\\Delta V=\\int\\vec E\\cdot d\\vec r=i\\int\\dfrac{\\rho}{A}\\,dr','$J=i/A$; $A$ is the area carrying the whole current'],
+      ['R=\\dfrac{V}{i}=\\int\\dfrac{\\rho\\,dr}{A}','<b>general</b> — valid even when $A$ or $\\rho$ varies along the wire'],
+      ['R=\\dfrac{\\rho l}{A}','uniform wire: $\\rho,A$ constant'],
     ]));
-    s.append(B.key('R=\\dfrac{\\rho l}{A}','resistance'));
+    s.append(B.key('R=\\displaystyle\\int\\dfrac{\\rho\\,dr}{A(r)}\\ \\xrightarrow{\\ \\text{uniform}\\ }\\ R=\\dfrac{\\rho l}{A}','resistance'));
     s.append(B.defn('Careful — two different statements','$R=\\dfrac{V}{i}$ is the <b>definition</b> of resistance (always true). <b>Ohm\'s law</b> is the extra claim that $R$ is <i>constant</i> — independent of $V$ and $i$. A diode has resistance at every point but disobeys Ohm\'s law.'));
+    s.append(B.defn('Sign rule across a resistor','Moving <b>along</b> the current through $R$, the potential <b>drops</b> by $iR$: $\\;V_1-iR=V_2$ (equivalently $V_i-V_f=iR$, $\\Delta V=iR$). The reversed form $V_f-V_i=iR$ is <b>wrong</b> ✗.  Unit: $1\\,\\Omega=1\\ \\text{V/A}$.'));
     s.append(B.p('<b>Stretching a wire</b> (NCERT favourite): volume $V=Al$ is fixed, so $A=V/l$ and $R=\\dfrac{\\rho l}{A}=\\dfrac{\\rho l^2}{V}$ — resistance scales as the <b>square</b> of length:'));
     s.append(B.key('R\\propto l^2\\quad(\\text{constant volume})','stretch','amber'));
-    s.append(B.defn('Colour code (NCERT)','Bands read B&nbsp;B&nbsp;O&nbsp;O&nbsp;Y&nbsp;G&nbsp;B&nbsp;V&nbsp;G&nbsp;W = 0…9. First two = digits, third = power-of-ten multiplier, fourth = tolerance (gold ±5%, silver ±10%). e.g. Violet–Green–Red–Gold $=75\\times10^2=7500\\,\\Omega\\pm5\\%$.'));
+    s.append(B.p('Differential (percentage) form: $\\dfrac{\\delta R}{R}=2\\dfrac{\\delta l}{l}$ — a small $x\\%$ stretch raises $R$ by $\\approx 2x\\%$ (exact only for tiny $x$; for a 20% stretch use $R\\propto l^2$ exactly).'));
+    s.append(B.defn('Colour code (NCERT)','Bands read B&nbsp;B&nbsp;R&nbsp;O&nbsp;Y&nbsp;G&nbsp;B&nbsp;V&nbsp;G&nbsp;W = 0…9. First two = digits, third = power-of-ten multiplier, fourth = tolerance (gold ±5%, silver ±10%). e.g. Violet–Green–Red–Gold $=75\\times10^2=7500\\,\\Omega\\pm5\\%$.'));
+    s.append(B.defn('Temperature coefficient of a series combination','For $R=R_1+R_2$ heated by $\\Delta T$: $R(1+\\alpha\\Delta T)=R_1(1+\\alpha_1\\Delta T)+R_2(1+\\alpha_2\\Delta T)$. Matching the $\\Delta T$ terms gives the effective coefficient:'));
+    s.append(B.key('\\alpha=\\dfrac{R_1\\alpha_1+R_2\\alpha_2}{R_1+R_2}\\ \\xrightarrow{\\ R_1=R_2\\ }\\ \\dfrac{\\alpha_1+\\alpha_2}{2}','series α'));
 
     Demo(s,{title:'Resistance builder — ρl/A and the stretch trick',tag:'R = ρl/A',aspect:0.46,build(api){
       const mats={Cu:1.7,Al:2.8,W:5.6,Fe:10,Nichrome:110};
@@ -964,11 +1045,65 @@ section({id:'combo',n:9,day:'LECTURE 3 · RESISTANCE',title:'Series & Parallel',
   build(s,B){
     s.append(B.lead('<b>Series</b> — one path, so the same current threads every resistor; the voltages add.'));
     s.append(B.key('R_s=R_1+R_2+R_3\\qquad V_1:V_2:V_3=R_1:R_2:R_3','series'));
+    s.append(B.deriv([
+      ['V=V_1+V_2+V_3=i(R_1+R_2+R_3)','same $i$ ⟹ the voltages add'],
+      ['V=iR_{eq}\\Rightarrow R_{eq}=\\textstyle\\sum R','$R_{eq}$ = the single resistor that, across the same terminals, draws the same current'],
+    ]));
     s.append(B.p('Same $i$, so $V=iR\\Rightarrow V\\propto R$: the <b>biggest</b> resistor drops the most voltage.'));
     s.append(B.lead('<b>Parallel</b> — every resistor sees the same voltage; the currents add.'));
     s.append(B.key('\\dfrac{1}{R_p}=\\dfrac{1}{R_1}+\\dfrac{1}{R_2}+\\dfrac{1}{R_3}\\qquad i_1:i_2:i_3=\\dfrac1{R_1}:\\dfrac1{R_2}:\\dfrac1{R_3}','parallel'));
+    s.append(B.deriv([
+      ['i=i_1+i_2+i_3','same $V$ ⟹ the currents add'],
+      ['\\dfrac{V}{R_{eq}}=\\dfrac{V}{R_1}+\\dfrac{V}{R_2}+\\dfrac{V}{R_3}\\Rightarrow \\dfrac1{R_{eq}}=\\textstyle\\sum\\dfrac1R','divide through by $V$'],
+    ]));
+    s.append(B.key('\\dfrac1{R}=\\text{conductance}=\\sigma\\dfrac{A}{\\ell}','conductance'));
     s.append(B.p('Same $V$, so $i=V/R\\Rightarrow i\\propto 1/R$: the <b>smallest</b> resistor hogs the most current. $R_p$ is always smaller than the smallest branch.'));
     s.append(B.defn('Recognising a network (class skill)','Relabel the nodes, then redraw. Two elements are in <b>series</b> only if the joint between them carries the <i>whole</i> current (nothing else taps that node); in <b>parallel</b> only if they share <i>both</i> end nodes.'));
+
+    Demo(s,{title:'Recognise the network — relabel, then redraw',tag:'the class example · tangled ladder → clean fan',aspect:0.6,build(api){
+      // The recognition example from the notes. Six resistors on fixed node-pairs (V,x,y,O):
+      //   R1:V–x · R2:x–O · R3:V–O · R4:x–y · R5:y–O · R6:y–O   →  R5∥R6 is the hidden parallel pair.
+      let R1=2,R4=3,R5=6,R6=3; const R2=6,R3=12;
+      let view=0;
+      api.seg({label:'view',value:0,opts:[{t:'As drawn (tangled ladder)',v:0},{t:'Redrawn (clean fan)',v:1}],on:v=>view=v});
+      api.slider({label:'R₁ (V–x)',min:1,max:9,step:1,value:2,fmt:v=>v+' Ω',on:v=>R1=v});
+      api.slider({label:'R₄ (x–y)',min:1,max:9,step:1,value:3,fmt:v=>v+' Ω',on:v=>R4=v});
+      api.slider({label:'R₅ (y–O)',min:1,max:9,step:1,value:6,fmt:v=>v+' Ω',on:v=>R5=v});
+      api.slider({label:'R₆ (y–O)',min:1,max:9,step:1,value:3,fmt:v=>v+' Ω',on:v=>R6=v});
+      const cEq=api.chip('R_eq (V→O)','key'),cP=api.chip('R₅ ∥ R₆','vec'),cS=api.chip('structure','def');
+      const wire=(ctx,p,q)=>{ctx.strokeStyle=CO.muted;ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(p[0],p[1]);ctx.lineTo(q[0],q[1]);ctx.stroke();};
+      const node=(ctx,p,lab,col)=>{ctx.fillStyle=CO.ink;ctx.beginPath();ctx.arc(p[0],p[1],4,0,7);ctx.fill();
+        glowText(ctx,lab,p[0],p[1]-13,col||CO.key,13,'center');};
+      // resistor box on segment p→q (shared symbol helper), offset perpendicular by `off`
+      const res=(ctx,p,q,val,lab,col,off)=>rRes(ctx,p,q,lab+' '+val+'Ω',col,off);
+      api.loop(()=>{const ctx=api.ctx,W=api.W,H=api.H,X=f=>W*f,Y=f=>H*f;ctx.clearRect(0,0,W,H);
+        const p56=R5*R6/(R5+R6), bxy=R4+p56, xO=R2*bxy/(R2+bxy), Vx=R1+xO, Req=R3*Vx/(R3+Vx);
+        if(view===0){
+          const top=0.20,bot=0.84;
+          const V=[X(0.22),Y(top)],x=[X(0.46),Y(top)],y=[X(0.69),Y(top)],TR=[X(0.90),Y(top)];
+          const Obl=[X(0.22),Y(bot)],Obr=[X(0.90),Y(bot)],Ox=[X(0.46),Y(bot)],Oy=[X(0.69),Y(bot)];
+          wire(ctx,Obl,Obr);wire(ctx,TR,Obr);                       // node O = bottom rail + right side
+          const bx=X(0.085),bmy=Y((top+bot)/2);                     // battery (circle labelled V)
+          wire(ctx,[bx,bmy-13],[bx,V[1]]);wire(ctx,[bx,V[1]],V);
+          wire(ctx,[bx,bmy+13],[bx,Obl[1]]);wire(ctx,[bx,Obl[1]],Obl);
+          ctx.fillStyle='#0a0e13';ctx.beginPath();ctx.arc(bx,bmy,13,0,7);ctx.fill();
+          ctx.strokeStyle=CO.ink;ctx.lineWidth=1.6;ctx.stroke();glowText(ctx,'V',bx,bmy,CO.ink,13,'center');
+          res(ctx,V,x,R1,'R₁',CO.neon);res(ctx,x,y,R4,'R₄',CO.neon);res(ctx,y,TR,R6,'R₆',CO.vec);
+          res(ctx,x,Ox,R2,'R₂',CO.neon);res(ctx,y,Oy,R5,'R₅',CO.vec);res(ctx,V,Obl,R3,'R₃',CO.neon);
+          node(ctx,V,'V');node(ctx,x,'x');node(ctx,y,'y');
+          glowText(ctx,'O (0 V) — the whole bottom + right rail is one node',W*0.5,Y(bot)+16,CO.muted,11,'center');
+        } else {
+          const V=[X(0.10),Y(0.50)],O=[X(0.92),Y(0.50)],x=[X(0.37),Y(0.40)],y=[X(0.62),Y(0.32)];
+          res(ctx,V,x,R1,'R₁',CO.neon);res(ctx,x,y,R4,'R₄',CO.neon);
+          res(ctx,y,O,R5,'R₅',CO.vec,-16);res(ctx,y,O,R6,'R₆',CO.vec,16);
+          res(ctx,x,O,R2,'R₂',CO.neon,38);res(ctx,V,O,R3,'R₃',CO.neon,72);
+          node(ctx,V,'V');node(ctx,x,'x');node(ctx,y,'y');node(ctx,O,'O (terminal)',CO.def);
+          glowText(ctx,'now R₅ & R₆ share both ends (y,O) — a parallel pair',W*0.5,Y(0.92),CO.muted,11,'center');
+        }
+        cEq.set(Req.toFixed(2)+' Ω');cP.set(p56.toFixed(2)+' Ω');
+        cS.set('R₃ ∥ ( R₁ + [ R₂ ∥ ( R₄ + R₅∥R₆ ) ] )');
+      });
+    }});
 
     Demo(s,{title:'Two resistors — series vs parallel',tag:'R_eq & current split',aspect:0.5,build(api){
       let mode='series',R1=4,R2=2,V=12;
@@ -977,10 +1112,13 @@ section({id:'combo',n:9,day:'LECTURE 3 · RESISTANCE',title:'Series & Parallel',
       api.slider({label:'R₂',min:1,max:10,step:1,value:2,fmt:v=>v+' Ω',on:v=>R2=v});
       api.slider({label:'source V',min:2,max:24,step:1,value:12,fmt:v=>v+' V',on:v=>V=v});
       const cR=api.chip('R_eq','key'),ci=api.chip('total i','vec'),c1=api.chip('through R₁'),c2=api.chip('through R₂');
-      const battery=(ctx,bx,by)=>{ctx.strokeStyle=CO.ink;ctx.lineWidth=1.4;
-        ctx.beginPath();ctx.moveTo(bx,by-20);ctx.lineTo(bx,by+20);ctx.stroke();
-        ctx.lineWidth=3.4;ctx.beginPath();ctx.moveTo(bx+8,by-11);ctx.lineTo(bx+8,by+11);ctx.stroke();
-        glowText(ctx,V+'V',bx-8,by,CO.ink,12,'right');};
+      const battery=(ctx,bx,by)=>{ctx.strokeStyle=CO.ink;
+        ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(bx,by-20);ctx.lineTo(bx,by-7);ctx.stroke();        // top lead
+        ctx.beginPath();ctx.moveTo(bx,by+20);ctx.lineTo(bx,by+7);ctx.stroke();                          // bottom lead
+        ctx.lineWidth=1.6;ctx.beginPath();ctx.moveTo(bx-16,by-7);ctx.lineTo(bx+16,by-7);ctx.stroke();   // long thin plate (+)
+        ctx.lineWidth=4;ctx.beginPath();ctx.moveTo(bx-8,by+7);ctx.lineTo(bx+8,by+7);ctx.stroke();       // short thick plate (−)
+        glowText(ctx,V+'V',bx-22,by,CO.ink,12,'right');
+        glowText(ctx,'+',bx+22,by-7,CO.muted,11,'left');glowText(ctx,'−',bx+22,by+7,CO.muted,11,'left');};
       const resBox=(ctx,x,y,lab,R,i,horiz)=>{ctx.strokeStyle=CO.neon;ctx.lineWidth=2;
         const w=horiz?54:24,h=horiz?24:54;
         ctx.beginPath();ctx.rect(x-w/2,y-h/2,w,h);ctx.stroke();
@@ -995,7 +1133,7 @@ section({id:'combo',n:9,day:'LECTURE 3 · RESISTANCE',title:'Series & Parallel',
           ctx.beginPath();
           ctx.moveTo(bx,by-20);ctx.lineTo(bx,ry);ctx.lineTo(x1-27,ry);
           ctx.moveTo(x1+27,ry);ctx.lineTo(x2-27,ry);
-          ctx.moveTo(x2+27,ry);ctx.lineTo(W-34,ry);ctx.lineTo(W-34,by+20+ (H*0.5-by)+ (by+20-by));
+          ctx.moveTo(x2+27,ry);ctx.lineTo(W-34,ry);
           ctx.stroke();
           ctx.beginPath();ctx.moveTo(W-34,ry);ctx.lineTo(W-34,H*0.74);ctx.lineTo(bx,H*0.74);ctx.lineTo(bx,by+20);ctx.stroke();
           battery(ctx,bx,by);
@@ -1018,6 +1156,10 @@ section({id:'combo',n:9,day:'LECTURE 3 · RESISTANCE',title:'Series & Parallel',
       });
     }});
 
+    s.append(Predict({id:'p-combo-eg',
+      q:'<b>Worked example.</b> $4\\,\\Omega$ in series with $(6\\,\\Omega\\,\\Vert\\,3\\,\\Omega)$, across $12$ V. The total current is:',
+      opts:[{t:'$1$ A'},{t:'$2$ A',ok:true},{t:'$3$ A'},{t:'$6$ A'}],
+      ans:'$6\\Vert3=2\\,\\Omega$, so $R_{eq}=4+2=6\\,\\Omega$ and $i=\\tfrac{12}{6}=2$ A. Across the $4\\,\\Omega$: $V=8$ V; across the parallel pair: $V=4$ V, so $i_6=\\tfrac46=\\tfrac23$ A and $i_3=\\tfrac43$ A — the current splits $2{:}1$ (smaller R hogs more).'}));
     s.append(PYQ({id:'pyq-2004',src:'AIEEE 2004',
       q:'A 6 V battery feeds (2 Ω ∥ 6 Ω) in series with 1.5 Ω, all of that in parallel with 3 Ω. Total battery current is:',
       opts:[{t:'4 A',ok:true},{t:'2 A'},{t:'1 A'},{t:'6 A'}],
@@ -1025,45 +1167,186 @@ section({id:'combo',n:9,day:'LECTURE 3 · RESISTANCE',title:'Series & Parallel',
       trap:'Reduce from the inside out and redraw after every step.'}));
   }});
 
+/* ---------- §9★  SYMMETRY & THE EQUIPOTENTIAL METHOD  (mined from Book §3.5) ---------- */
+section({id:'symmetry',n:'9★',day:'LECTURE 3 · RESISTANCE',title:'Symmetry & Equipotential Method',
+  crumb:'Equal-potential nodes ⟹ <b>delete</b> or <b>merge</b> · cube $R_{AG}=\\tfrac56R$',
+  note:'symmetry first, Kirchhoff only if it fails',
+  build(s,B){
+    s.append(B.lead('Cubes, polygons and bridge networks are often too tangled for plain series–parallel reduction — yet their <b>symmetry</b> collapses them in a few lines. The whole method rests on one fact: if two nodes are <b>equivalent by symmetry</b> (the network looks the same when they are swapped), they must be at the <b>same potential</b>.'));
+    s.append(B.defn('The master tool — equipotential nodes','Suppose nodes $P$ and $Q$ are at the same potential. Two moves follow, each simplifying the circuit: <b>(i)</b> a resistor joining $P$&nbsp;and&nbsp;$Q$ carries <b>no current</b> ($\\Delta V=0$) — <b>delete</b> it (or replace it by anything); <b>(ii)</b> $P$ and $Q$ may be <b>merged into one node</b>, since wiring equipotential points also draws no current. Spotting equipotential nodes — then deleting or merging — is the single most powerful reduction skill.'));
+    s.append(B.h('<div style="font-family:var(--hand);color:var(--def);font-size:19px;margin:22px 0 4px">How to spot equal potentials</div>'));
+    s.append(B.defn('(a) Equal splitting','If current enters a node from which $n$ <i>identical</i> arms leave, by symmetry it divides <b>equally</b>: $i/n$ down each arm.'));
+    s.append(B.defn('(b) Mirror symmetry','If a plane (or axis) of symmetry passes through the input and output terminals, points that are <b>mirror images</b> across it are equipotential.'));
+    s.append(B.defn('(c) Input–output symmetry','If swapping the two terminals leaves the network unchanged, the potential pattern is antisymmetric about the mid-potential — which again pairs up equipotential nodes.'));
+    s.append(B.p('<b>Balanced bridge — the commonest case.</b> A Wheatstone bridge with $P/Q=R/S$ (§15) has its two midpoints at equal potential, so the bridging arm carries nothing and is simply <b>deleted</b>. Always test a five-resistor "bridge" for balance <i>before</i> any reduction.'));
+    s.append(B.key('V_P=V_Q\\ \\Longrightarrow\\ \\text{the } P\\!-\\!Q\\ \\text{resistor is dead — delete or merge}','equipotential'));
+
+    Demo(s,{title:'The cube of resistors — symmetry first',tag:'12 equal R · pick the terminals',aspect:0.66,build(api){
+      // 8 cube nodes, 12 unit-resistor edges; live nodal solve → exact R_eq
+      const E=[[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
+      function solve(sink){const n=8,L=Array.from({length:n},()=>new Array(n).fill(0));
+        E.forEach(([a,b])=>{L[a][a]++;L[b][b]++;L[a][b]--;L[b][a]--;});
+        const I=new Array(n).fill(0);I[0]=1;I[sink]=-1;
+        const ix=[];for(let k=0;k<n;k++)if(k!==sink)ix.push(k);const m=ix.length;
+        const A=ix.map(r=>ix.map(c=>L[r][c])),bb=ix.map(r=>I[r]);
+        for(let c=0;c<m;c++){let p=c;for(let r=c+1;r<m;r++)if(Math.abs(A[r][c])>Math.abs(A[p][c]))p=r;
+          [A[c],A[p]]=[A[p],A[c]];[bb[c],bb[p]]=[bb[p],bb[c]];
+          for(let r=0;r<m;r++){if(r===c)continue;const f=A[r][c]/A[c][c];
+            for(let k=c;k<m;k++)A[r][k]-=f*A[c][k];bb[r]-=f*bb[c];}}
+        const V=new Array(n).fill(0);for(let r=0;r<m;r++)V[ix[r]]=bb[r]/A[r][r];return V;}
+      const CASES={body:{sink:6,lab:'G',name:'body diagonal',fr:'5R/6'},
+                   face:{sink:2,lab:'C',name:'face diagonal',fr:'3R/4'},
+                   edge:{sink:1,lab:'B',name:'one edge',fr:'7R/12'}};
+      // 3D cube vertices, indexed to match the edge list above
+      const V3=[[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]];
+      let mode='body', yaw=-0.7, pitch=-0.42, dragging=false, lpx=0, lpy=0;
+      api.seg({label:'current fed across',value:'body',opts:[
+        {t:'Body diag',v:'body'},{t:'Face diag',v:'face'},{t:'One edge',v:'edge'}],on:v=>mode=v});
+      api.pointer({down(p){dragging=true;lpx=p.x;lpy=p.y;},
+        move(p,down){if(down){yaw+=(p.x-lpx)*0.01;pitch+=(p.y-lpy)*0.01;pitch=Math.max(-1.35,Math.min(1.35,pitch));lpx=p.x;lpy=p.y;}},
+        up(){dragging=false;}});
+      const cR=api.chip('R_eq','key'),cS=api.chip('current split','vec'),cE=api.chip('equipotential sets','def');
+      const lerp=t=>{const a=[255,45,155],b=[232,255,42];return `rgb(${Math.round(a[0]+(b[0]-a[0])*t)},${Math.round(a[1]+(b[1]-a[1])*t)},${Math.round(a[2]+(b[2]-a[2])*t)})`;};
+      api.loop(()=>{const ctx=api.ctx,W=api.W,H=api.H,cx=W*0.42,cy=H*0.52;ctx.clearRect(0,0,W,H);
+        if(!dragging)yaw+=0.004;                          // gentle idle spin; drag takes over
+        const C=CASES[mode],V=solve(C.sink),R=V[0];
+        const s=Math.min(W,H)*0.27, focal=5;
+        const rot=v=>{const cy_=Math.cos(yaw),sy=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
+          const x1=v[0]*cy_+v[2]*sy, z1=-v[0]*sy+v[2]*cy_, y1=v[1];
+          return [x1, y1*cp-z1*sp, y1*sp+z1*cp];};
+        const R3=V3.map(rot), P=R3.map(r=>{const pe=focal/(focal-r[2]);return [cx+r[0]*s*pe,cy-r[1]*s*pe];}), Z=R3.map(r=>r[2]);
+        const tOf=k=>R>1e-9?(V[k]-V[C.sink])/(V[0]-V[C.sink]):0;
+        // equipotential groups (by solved potential)
+        const groups={};V.forEach((v,k)=>{const key=v.toFixed(3);(groups[key]=groups[key]||[]).push(k);});
+        // 1) equipotential surfaces: a translucent PLANE for each set of equal-potential nodes (the symmetry planes)
+        Object.values(groups).forEach(g=>{if(g.length<2)return;const col=lerp(tOf(g[0]));
+          if(g.length===2){ctx.strokeStyle=col;ctx.globalAlpha=0.45;ctx.lineWidth=6;
+            ctx.beginPath();ctx.moveTo(P[g[0]][0],P[g[0]][1]);ctx.lineTo(P[g[1]][0],P[g[1]][1]);ctx.stroke();ctx.globalAlpha=1;return;}
+          const mx=g.reduce((a,k)=>a+P[k][0],0)/g.length, my=g.reduce((a,k)=>a+P[k][1],0)/g.length;
+          const ord=g.slice().sort((u,w)=>Math.atan2(P[u][1]-my,P[u][0]-mx)-Math.atan2(P[w][1]-my,P[w][0]-mx));
+          ctx.fillStyle=col;ctx.globalAlpha=0.15;ctx.beginPath();ord.forEach((k,i)=>i?ctx.lineTo(P[k][0],P[k][1]):ctx.moveTo(P[k][0],P[k][1]));ctx.closePath();ctx.fill();
+          ctx.globalAlpha=0.5;ctx.strokeStyle=col;ctx.lineWidth=1.4;ctx.stroke();ctx.globalAlpha=1;});
+        // 2) source→sink axis (the diagonal the current is fed across)
+        ctx.strokeStyle=CO.muted;ctx.globalAlpha=0.7;ctx.setLineDash([5,5]);ctx.lineWidth=1.4;
+        ctx.beginPath();ctx.moveTo(P[0][0],P[0][1]);ctx.lineTo(P[C.sink][0],P[C.sink][1]);ctx.stroke();ctx.setLineDash([]);ctx.globalAlpha=1;
+        // 3) edges (resistors): far edges first, thickness ∝ current
+        E.map((e,i)=>[e,(Z[e[0]]+Z[e[1]])/2]).sort((p,q)=>p[1]-q[1]).forEach(([e])=>{const [a,b]=e,dv=Math.abs(V[a]-V[b]),live=dv>1e-6;
+          ctx.strokeStyle='#2a3647';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(P[a][0],P[a][1]);ctx.lineTo(P[b][0],P[b][1]);ctx.stroke();
+          if(live){ctx.strokeStyle=CO.vec;ctx.lineWidth=1+4*(dv/R);ctx.globalAlpha=0.85;
+            ctx.beginPath();ctx.moveTo(P[a][0],P[a][1]);ctx.lineTo(P[b][0],P[b][1]);ctx.stroke();ctx.globalAlpha=1;}});
+        // 4) nodes coloured by potential (equipotential ⇒ same colour)
+        P.forEach((p,k)=>{ctx.fillStyle=lerp(tOf(k));ctx.beginPath();ctx.arc(p[0],p[1],k===0||k===C.sink?7:5,0,7);ctx.fill();
+          if(k===0)glowText(ctx,'A',p[0]-12,p[1]-10,CO.neon,13,'center');
+          else if(k===C.sink)glowText(ctx,C.lab,p[0]+12,p[1]-10,CO.key,13,'center');});
+        glowText(ctx,dragging?'rotating…':'drag to rotate ⟲',W*0.5,H-12,CO.muted,11,'center');
+        const merged=Object.values(groups).filter(g=>g.length>1).length;
+        cR.set('<b>'+C.fr+'</b>  ('+R.toFixed(4)+' R)');
+        cS.set(mode==='body'?'I/3 : I/6 : I/3':'see colours');
+        cE.set(merged+' equipotential set'+(merged===1?'':'s'));
+      });
+    }});
+    s.append(B.p('Same-coloured corners sit at the <b>same potential</b> — merge them and the cube collapses to series–parallel. <b>Body diagonal</b> $A\\to G$: the three edges at $A$ split the current $1{:}1{:}1$ ($I/3$ each), the six middle edges carry $I/6$, the three at $G$ carry $I/3$; summing one path, $V=\\tfrac{I}{3}R+\\tfrac{I}{6}R+\\tfrac{I}{3}R=\\tfrac{5IR}{6}$, so $R_{AG}=\\tfrac56R$. Face diagonal gives $\\tfrac34R$, one edge $\\tfrac{7}{12}R$.'));
+
+    s.append(Predict({id:'pred-cube',
+      q:'Twelve equal resistors $R$ form a cube. The resistance across a <b>body diagonal</b> is:',
+      opts:[{t:'$\\tfrac{R}{2}$'},{t:'$\\tfrac56R$',ok:true},{t:'$\\tfrac34R$'},{t:'$\\tfrac{7}{12}R$'}],
+      ans:'The injected current splits $1{:}1{:}1$ at the entry corner ($I/3$ each), $I/6$ across the six middle edges, $I/3$ into the three at the exit. Along any path $V=\\tfrac{I}{3}R+\\tfrac{I}{6}R+\\tfrac{I}{3}R=\\tfrac{5IR}{6}\\Rightarrow R=\\tfrac56R$. ($\\tfrac34R$ is the <i>face</i> diagonal, $\\tfrac{7}{12}R$ is <i>one edge</i> — don\'t mix them up.)'}));
+
+    s.append(PYQ({id:'pyq-cube',src:'JEE Advanced · NCERT',
+      q:'Twelve $1\\ \\Omega$ resistors form the edges of a cube. The resistance across a <b>body diagonal</b> is:',
+      opts:[{t:'$\\tfrac16\\ \\Omega$'},{t:'$\\tfrac56\\ \\Omega$',ok:true},{t:'$\\tfrac65\\ \\Omega$'},{t:'$\\tfrac32\\ \\Omega$'}],
+      sol:'By symmetry the entry corner splits the current 3 ways, then 6 ways across the middle, then 3 ways into the exit: $R=\\tfrac{R_0}{3}+\\tfrac{R_0}{6}+\\tfrac{R_0}{3}=\\tfrac{5R_0}{6}=\\tfrac56\\,\\Omega$.',
+      trap:'Find equipotential corners and merge them — symmetry first, Kirchhoff later.'}));
+  }});
+
 /* ---------- §10  EMF, CELLS & TERMINAL VOLTAGE ---------- */
 section({id:'cells',n:10,day:'LECTURE 4 · CELLS & EMF',title:'EMF, Cells & Terminal Voltage',
   crumb:'$V_T=\\varepsilon-ir$ (discharge) · $\\varepsilon+ir$ (charge) · combining cells',
   build(s,B){
-    s.append(B.lead('A real cell is an EMF $\\varepsilon$ (work per unit charge done by the chemical force) in series with an <b>internal resistance</b> $r$. Across a load $R$ the current is $i=\\dfrac{\\varepsilon}{R+r}$, and the voltage you actually measure at the terminals is:'));
+    s.append(B.lead('Why can\'t an electrostatic field alone keep a current flowing? Because it is <b>conservative</b>:'));
+    s.append(B.key('\\oint \\vec E\\cdot d\\vec l=0','conservative'));
+    s.append(B.p('Around a closed loop the work done by $\\vec E$ is zero. So wherever carriers move <i>down</i> potential (with the field, in the wires), some section must drive them <i>up</i> potential — <b>against</b> the electrostatic force. Only a <b>non-electrostatic (extraneous) force</b> can do that.'));
+    s.append(B.defn('Extraneous force F*','The agent that pushes charge the "wrong" way: <b>chemical</b> in a cell, <b>induced</b> in a dynamo, <b>thermal</b> in a thermocouple. It may act over the whole circuit or only on a separate section (the cell).'));
+    s.append(B.p('Define the extraneous field $\\vec E^{*}=\\vec F^{*}/q$. The <b>EMF</b> is the work this agent does per unit positive charge:'));
+    s.append(B.key('\\varepsilon=\\dfrac{\\int \\vec F^{*}\\cdot d\\vec l}{q}=\\int \\vec E^{*}\\cdot d\\vec l','EMF'));
+    s.append(B.defn('EMF is not a force','EMF = work by the extraneous agent to carry a unit +charge from one terminal to the other. Measured in <b>volts</b>, not newtons — despite the name "electromotive force".'));
+    s.append(B.defn('How a cell builds its EMF','Two electrodes sit in an electrolyte. The chemical force $F_B$ drives + charge onto plate B and − onto plate A. The growing charge sets up an opposing electric field; accumulation stops at the <b>steady state</b> where the two balance, $F_B=qE$.'));
+    s.append(B.deriv([
+      ['\\varepsilon=\\dfrac{\\int F_B\\,dl}{q}=\\dfrac{\\int qE\\,dl}{q}=\\int E\\,dl','use $F_B=qE$ at steady state'],
+      ['\\varepsilon=|\\Delta V|\\quad(\\text{open circuit})','the field integral is the open-circuit p.d. — the NCERT definition'],
+    ]));
+    s.append(B.p('With a current flowing, the local Ohm\'s law gains the extraneous term — the <b>generalized Ohm\'s law</b>:'));
+    s.append(B.key('\\vec E+\\vec E^{*}=\\rho\\vec J','generalized Ohm'));
+    s.append(B.p('Integrate it straight through the cell from terminal $A$ to $B$ ($\\int\\rho J\\,dl$ inside the electrolyte is the <b>internal resistance</b> $r=\\int\\rho\\,dl/A$):'));
+    s.append(B.deriv([
+      ['\\int\\vec E\\cdot d\\vec l+\\int\\vec E^{*}\\cdot d\\vec l=\\int\\rho\\vec J\\cdot d\\vec l','split the two fields'],
+      ['(V_A-V_B)+\\varepsilon=i\\,r','first integral $=V_A-V_B$, second $=\\varepsilon$, right side $=ir$'],
+      ['V_T=V_B-V_A=\\varepsilon-ir','terminal voltage $V_T=V_B-V_A=V_{+}-V_{-}$'],
+    ]));
+    s.append(B.defn('Ideal vs real battery','<b>Ideal</b>: $r=0$, so $V_T=\\varepsilon$ always and $V_B>V_A$; the EMF points along the extraneous force. <b>Real</b>: an ideal cell $\\varepsilon$ in series with $r$, with an internal node $c$ between them — the potential at $c$ is <b>physically meaningless</b> (only the two terminals can be probed).'));
+    s.append(B.lead('In short: a real cell is an EMF $\\varepsilon$ in series with internal resistance $r$. Across a load $R$ the current is $i=\\dfrac{\\varepsilon}{R+r}$, and the terminal voltage is:'));
     s.append(B.key('V_T=\\varepsilon-ir\\quad(\\text{discharging})\\qquad V_T=\\varepsilon+ir\\quad(\\text{charging})','terminal V'));
     s.append(B.p('Plot $V_T$ against $i$: a straight line, intercept $\\varepsilon$, slope $-r$ (discharge). On <b>open circuit</b> ($i=0$) the terminal voltage equals the EMF; that is how EMF is measured. '+B.ratta('NCERT')));
     s.append(B.defn('Combining cells (NCERT)','<b>Series:</b> $\\varepsilon_{eq}=\\sum\\varepsilon_k$, $r_{eq}=\\sum r_k$ — more EMF. <b>Parallel</b> (identical): $\\varepsilon_{eq}=\\varepsilon$, $r_{eq}=r/n$ — more current. General parallel (Millman): $\\varepsilon_{eq}=\\dfrac{\\sum \\varepsilon_k/r_k}{\\sum 1/r_k}$ — the EMF-weighted-by-conductance, <i>not</i> the average.'));
 
-    Demo(s,{title:'Terminal voltage of a cell',tag:'V_T = ε − ir',aspect:0.5,build(api){
-      let eps=12,r=2,R=6,charging=false;
+    Demo(s,{title:'Terminal voltage of a cell',tag:'V_T = ε ∓ ir',aspect:0.5,build(api){
+      let eps=12,r=2,R=6,charging=false,Vs=16;
       api.seg({label:'mode',value:'d',opts:[{t:'Discharging',v:'d'},{t:'Charging',v:'c'}],on:v=>charging=(v==='c')});
       api.slider({label:'EMF ε',min:2,max:20,step:1,value:12,fmt:v=>v+' V',on:v=>eps=v});
       api.slider({label:'internal r',min:0,max:8,step:0.5,value:2,fmt:v=>v.toFixed(1)+' Ω',on:v=>r=v});
-      api.slider({label:'load R',min:0.5,max:14,step:0.5,value:6,fmt:v=>v.toFixed(1)+' Ω',on:v=>R=v});
+      api.slider({label:'load R (discharge)',min:0.5,max:14,step:0.5,value:6,fmt:v=>v.toFixed(1)+' Ω',on:v=>R=v});
+      api.slider({label:'charger V₀ (charge)',min:2,max:28,step:1,value:16,fmt:v=>v+' V',on:v=>Vs=v});
       const ci=api.chip('current i','vec'),cv=api.chip('terminal V_T','key'),ce=api.chip('lost in r');
       api.loop(t=>{const ctx=api.ctx,W=api.W,H=api.H;ctx.clearRect(0,0,W,H);
-        const i=eps/(R+r), VT=charging?eps+i*r:eps-i*r;
+        const rr=Math.max(r,0.3);
+        // CHARGING: an external source V₀>ε forces current backwards, i=(V₀−ε)/r (the load R is irrelevant here);
+        // DISCHARGING: the cell drives the load, i=ε/(R+r).
+        const badCharge = charging && Vs<=eps;
+        const i  = charging ? (badCharge?0:(Vs-eps)/rr) : eps/(R+r);
+        const VT = charging ? (badCharge?eps:eps+i*r)   : eps-i*r;
         // graph V_T vs i
         const x0=46,y0=H-28,x1=W-16,yTop=18;const gx=x1-x0,gy=y0-yTop;
         ctx.strokeStyle=CO.line;ctx.lineWidth=1;
         ctx.beginPath();ctx.moveTo(x0,yTop);ctx.lineTo(x0,y0);ctx.lineTo(x1,y0);ctx.stroke();
         glowText(ctx,'V_T',x0-6,yTop,CO.muted,12,'right');glowText(ctx,'i',x1,y0+14,CO.muted,12,'right');
-        const imax=eps/Math.max(r,0.3); // short-circuit current (discharge)
-        const Vmax=charging?eps*2.2:eps;
+        const imax = charging ? (28-eps)/rr : eps/rr;
+        const Vmax = charging ? 30 : eps;
         const sx=gx/Math.max(imax,1), sy=gy/Vmax;
-        // line  V = eps ∓ r i
+        // line  V = ε ∓ r·i
         ctx.strokeStyle=CO.neon;ctx.lineWidth=2.4;ctx.shadowColor=CO.neon;ctx.shadowBlur=8;ctx.beginPath();
         for(let I=0;I<=imax;I+=imax/60){const Vy=charging?eps+I*r:eps-I*r;
           const X=x0+I*sx,Y=y0-Math.max(0,Vy)*sy;I===0?ctx.moveTo(X,Y):ctx.lineTo(X,Y);}
         ctx.stroke();ctx.shadowBlur=0;
         // operating point
-        const px=x0+i*sx,py=y0-Math.max(0,VT)*sy;
-        ctx.fillStyle=CO.key;ctx.shadowColor=CO.key;ctx.shadowBlur=10;ctx.beginPath();ctx.arc(px,py,5,0,7);ctx.fill();ctx.shadowBlur=0;
+        if(!badCharge){const px=x0+i*sx,py=y0-Math.max(0,VT)*sy;
+          ctx.fillStyle=CO.key;ctx.shadowColor=CO.key;ctx.shadowBlur=10;ctx.beginPath();ctx.arc(px,py,5,0,7);ctx.fill();ctx.shadowBlur=0;}
         glowText(ctx,'ε='+eps,x0+4,y0-eps*sy-8,CO.def,12,'left');
-        ci.set(i.toFixed(2)+' A');cv.set(VT.toFixed(2)+' V');ce.set((i*i*r).toFixed(1)+' W');
+        if(badCharge){glowText(ctx,'charger V₀ must exceed ε to charge',W*0.5,H*0.5,CO.key,13,'center');
+          ci.set('— (V₀ ≤ ε)');cv.set('—');ce.set('—');}
+        else{ci.set(i.toFixed(2)+' A'+(charging?'  (forced by V₀)':''));cv.set(VT.toFixed(2)+' V');ce.set((i*i*r).toFixed(1)+' W');}
       });
     }});
 
+    s.append(B.h('<div style="font-family:var(--hand);color:var(--def);font-size:19px;margin:22px 0 4px">Sign rules &amp; the discharge / charge graphs</div>'));
+    s.append(B.deriv([
+      ['\\text{discharge: }\\ V_A-ir+\\varepsilon=V_B\\Rightarrow V_T=\\varepsilon-ir','$i$ along $\\vec E$; slope $-r$ on the $V_T$–$i$ line'],
+      ['\\text{charge: }\\ V_A+ir+\\varepsilon=V_B\\Rightarrow V_T=\\varepsilon+ir','$i$ forced $\\uparrow\\downarrow\\varepsilon$ by a stronger source; slope $+r$'],
+    ]));
+    s.append(B.p('A terminal voltage can even go <b>negative</b> — a cell can read $V_T<0$ while still pumping current.'));
+    s.append(Predict({id:'p-cell-branch',
+      q:'<b>Worked example.</b> Along a single branch $A\\to B$: a $2\\,\\Omega$, a $5$ V cell, a $3\\,\\Omega$, then a $10$ V cell, carrying $i=2$ A (driven against the $10$ V cell). $V_A-V_B=$ ?',
+      opts:[{t:'$+5$ V'},{t:'$-5$ V',ok:true},{t:'$+25$ V'},{t:'$-25$ V'}],
+      ans:'Mark potentials down the branch: $V_A+4+5+6-10=V_B$ (drops $iR=4,6$ V; the $5$ V cell adds $+5$; the $10$ V cell is traversed against $\\varepsilon$). So $V_A-V_B=-5$ V.'}));
+    s.append(Predict({id:'p-three-cell',
+      q:'<b>Worked example.</b> Three cells in one loop: $A(\\varepsilon,r)$, $B(\\tfrac\\varepsilon2,r)$, $C(6\\varepsilon,2r)$. The loop current $i=$ ?',
+      opts:[{t:'$\\dfrac{\\varepsilon}{r}$'},{t:'$\\dfrac{13\\varepsilon}{8r}$',ok:true},{t:'$\\dfrac{6\\varepsilon}{r}$'},{t:'$\\dfrac{3\\varepsilon}{4r}$'}],
+      ans:'KVL round the loop: $-4ir+6\\varepsilon+\\tfrac\\varepsilon2=0\\Rightarrow i=\\dfrac{13\\varepsilon}{8r}$. Applying $V_T=\\varepsilon\\mp ir$ per cell: $V_{TA}=\\varepsilon-\\tfrac{13\\varepsilon}{8}=-\\tfrac{5\\varepsilon}{8}$ (<b>negative!</b>), $V_{TB}=\\tfrac{17\\varepsilon}{8}$, $V_{TC}=\\tfrac{11\\varepsilon}{4}$.'}));
+    s.append(Predict({id:'p-three-cell-zero',
+      q:'<b>Worked example.</b> Three cells $(\\varepsilon,r),(2\\varepsilon,2r),(3\\varepsilon,3r)$ in one loop. The terminal voltage of <i>each</i> cell is:',
+      opts:[{t:'all equal to ε'},{t:'all zero',ok:true},{t:'ε, 2ε, 3ε'},{t:'cannot tell'}],
+      ans:'KVL: $-6ir+6\\varepsilon=0\\Rightarrow i=\\varepsilon/r$. Then $V_T=\\varepsilon_k-i\\,r_k=\\varepsilon_k-\\tfrac{\\varepsilon}{r}r_k$: $\\varepsilon-\\varepsilon=0$, $2\\varepsilon-2\\varepsilon=0$, $3\\varepsilon-3\\varepsilon=0$ — <b>every</b> terminal voltage is exactly zero.'}));
+    s.append(B.defn('Note (1) — zero open-terminal p.d.','If the p.d. across two <b>open</b> terminals is zero, joining them by <i>any</i> wire (whether $R=0$ or $R\\ne0$) draws <b>zero current</b>. (This underlies the balanced-bridge deletion, §15.)'));
+    s.append(B.defn('Note (2) — zero p.d. across a wire','If the p.d. across a wire is zero, there are three possibilities: (1) $i\\ne0,\\ R=0$; &nbsp;(2) $i=0,\\ R=0$; &nbsp;(3) $i=0,\\ R\\ne0$.'));
     s.append(PYQ({id:'pyq-cells-r',src:'JEE Main 2022',
       q:'Two identical cells give the <b>same</b> current through a 2 Ω resistor whether joined in series or in parallel. The internal resistance of each cell is:',
       opts:[{t:'2 Ω',ok:true},{t:'4 Ω'},{t:'6 Ω'},{t:'8 Ω'}],
@@ -1083,9 +1366,21 @@ section({id:'kirchhoff',n:11,day:'LECTURE 5 · CIRCUITS',title:"Kirchhoff's Laws
     s.append(B.lead('Two bookkeeping rules let you solve <i>any</i> network.'));
     s.append(B.defn('Junction rule — KCL','At any node, charge cannot pile up (steady current), so currents in = currents out.'));
     s.append(B.key('\\sum i_{\\text{in}}=\\sum i_{\\text{out}}\\quad\\Longleftrightarrow\\quad \\sum i=0','KCL · charge'));
+    s.append(B.p('Sign convention: take current <b>out</b> of the node as $+$ and <b>in</b> as $-$, then $\\sum i=0$. e.g. $i_4+i_3-i_2-i_1-i_5=0$.'));
+    s.append(B.defn('KCL holds for any closed surface','Charge conservation applies to <i>any</i> closed surface, not just a point node: the total current entering a surface that encloses a whole sub-network equals the total leaving it ($i_1+i_4-i_3-i_2=0$).'));
     s.append(B.defn('Loop rule — KVL','Going once around any closed loop, the potential returns to its start, so the signed sum of all drops and EMFs is zero.'));
     s.append(B.key('\\sum iR+\\sum\\varepsilon=0','KVL · energy'));
     s.append(B.p('Sign convention (from class): moving <i>along</i> the current through a resistor, potential <b>drops</b> by $iR$; through an EMF from − to + it <b>rises</b> by $\\varepsilon$.'));
+    s.append(B.defn('★ No bifurcation ⇒ one current','In a branch with no junction, the <b>same</b> current flows at every point (steady current) — so you can carry a single current symbol down a series string and mark potentials along it.'));
+    s.append(B.key('V_A-iR=V_B\\qquad(\\text{equivalently }V_B+iR=V_A)','resistor traversal'));
+    s.append(B.deriv([
+      ['i_1R_1-\\varepsilon_1-i_3R_3-\\varepsilon_3+i_2R_2+\\varepsilon_2=0','walk once round a loop, signing each drop &amp; EMF'],
+      ['\\sum iR+\\sum\\varepsilon=0','collect — the KVL statement'],
+    ]));
+    s.append(Predict({id:'p-kvl-mark',
+      q:'<b>Worked example.</b> From $A$: branch $A\\!\\to\\!D$ (5 A, 2 Ω, then a 5 V cell), then $D\\!\\to\\!B$ (2 A, 4 Ω, then a 6 V cell). Marking potentials, $V_A-V_B=$ ?',
+      opts:[{t:'$+19$ V',ok:true},{t:'$-19$ V'},{t:'$+9$ V'},{t:'$-1$ V'}],
+      ans:'Mark down the path: $V_A-10+5-8-6=V_B\\Rightarrow V_A-V_B=19$ V (drops $iR=10,8$ V; the 5 V cell adds, the 6 V cell subtracts). Continuing $D\\!\\to\\!C$ the same way gives $V_B-V_C=-1$ V.'}));
 
     Demo(s,{title:'Junction rule — make it balance',tag:'Σi = 0',aspect:0.5,build(api){
       let i1=3,i2=2,i3=4; // i1,i2 in ; i3 out ; i4 computed out
@@ -1114,17 +1409,99 @@ section({id:'kirchhoff',n:11,day:'LECTURE 5 · CIRCUITS',title:"Kirchhoff's Laws
       trap:'One nodal equation beats three mesh equations — this is the next section.'}));
   }});
 
+/* ---------- §11★  MESH ANALYSIS ---------- */
+section({id:'mesh',n:'11★',day:'LECTURE 5 · CIRCUITS',title:'Mesh Analysis',
+  crumb:'Currents are the unknowns · KCL to reduce, one KVL per loop',
+  build(s,B){
+    s.append(B.lead('Kirchhoff gives two routes to solve a network: <b>mesh analysis</b> — take the branch <b>currents</b> as unknowns — and <b>nodal analysis</b> — take the node <b>potentials</b> (next section). Mesh is the "board" method.'));
+    s.append(B.defn('The method','Assign a current to each branch; use <b>KCL</b> at the junctions to cut the number of unknowns (e.g. $i_3=-(i_1+i_2)$); then write <b>one KVL equation per independent loop</b> and solve.'));
+    s.append(B.key('\\#\\,\\text{unknowns}=\\#\\,\\text{independent loops}','mesh'));
+
+    s.append(Predict({id:'p-mesh',
+      q:'<b>Worked example.</b> A 6 V/2 Ω branch and a 4 V/4 Ω branch feed a shared 4 Ω/8 V branch. The two loop equations reduce to $3i_1+2i_2=1$ and $i_1+2i_2=1$. Then $i_1=$ ?',
+      opts:[{t:'$0$',ok:true},{t:'$\\tfrac12$ A'},{t:'$1$ A'},{t:'$2$ A'}],
+      ans:'Subtract the equations: $2i_1=0\\Rightarrow i_1=0$ — a <b>zero</b> branch current is a perfectly valid answer. Then $i_2=\\tfrac12$ A and $i_1+i_2=\\tfrac12$ A. Marking potentials across the middle branch: $V_C+8-\\tfrac12(4)-\\tfrac12(4)=V_D\\Rightarrow V_C-V_D=-4$ V.'}));
+
+    Demo(s,{title:'Two-loop mesh solver',tag:'set the sources · read the loop currents',aspect:0.52,build(api){
+      let e1=6,e2=4,Rm=4; const R1=2,R2=4;
+      api.slider({label:'ε₁ (left loop)',min:0,max:12,step:1,value:6,fmt:v=>v+' V',on:v=>e1=v});
+      api.slider({label:'ε₂ (right loop)',min:0,max:12,step:1,value:4,fmt:v=>v+' V',on:v=>e2=v});
+      api.slider({label:'shared middle R',min:1,max:8,step:1,value:4,fmt:v=>v+' Ω',on:v=>Rm=v});
+      const cI1=api.chip('loop i₁','vec'),cI2=api.chip('loop i₂','key'),cIm=api.chip('middle branch i₁−i₂');
+      api.loop(()=>{const ctx=api.ctx,W=api.W,H=api.H;ctx.clearRect(0,0,W,H);
+        // mesh: e1=i1·R1+(i1−i2)Rm ; e2=i2·R2+(i2−i1)Rm  → 2×2 solve
+        const a=R1+Rm,b=-Rm,c=-Rm,d=R2+Rm,det=a*d-b*c;
+        const i1=(e1*d-b*e2)/det, i2=(a*e2-c*e1)/det, im=i1-i2;
+        const L=W*0.16,Rr=W*0.84,T=H*0.22,Bm=H*0.74,M=W*0.5;
+        const TL=[L,T],TR=[Rr,T],BL=[L,Bm],BR=[Rr,Bm],TM=[M,T],BM=[M,Bm];
+        const wire=(p,q)=>{ctx.strokeStyle=CO.muted;ctx.lineWidth=1.6;ctx.beginPath();ctx.moveTo(p[0],p[1]);ctx.lineTo(q[0],q[1]);ctx.stroke();};
+        wire(BL,BM);wire(BM,BR);                                  // bottom rails
+        rCell(ctx,BL,TL,'ε₁='+e1+'V');                            // left edge: source 1
+        rCell(ctx,BR,TR,'ε₂='+e2+'V');                            // right edge: source 2
+        rRes(ctx,TL,TM,'R₁='+R1+'Ω',CO.neon);                     // top-left arm
+        rRes(ctx,TM,TR,'R₂='+R2+'Ω',CO.neon);                     // top-right arm
+        rRes(ctx,TM,BM,Rm+'Ω',CO.ratta);                          // shared middle branch
+        // mesh-current circulation arrows
+        const swirl=(x,y,col)=>{ctx.strokeStyle=col;ctx.lineWidth=2;ctx.beginPath();ctx.arc(x,y,15,0.4,5.6);ctx.stroke();
+          const ang=5.6;arrow(ctx,x+15*Math.cos(ang-0.25),y+15*Math.sin(ang-0.25),x+15*Math.cos(ang),y+15*Math.sin(ang),col,2);};
+        swirl((L+M)/2,(T+Bm)/2+6,CO.vec);swirl((M+Rr)/2,(T+Bm)/2+6,CO.key);
+        glowText(ctx,'i₁='+i1.toFixed(2)+'A',(L+M)/2,(T+Bm)/2+32,CO.vec,12,'center');
+        glowText(ctx,'i₂='+i2.toFixed(2)+'A',(M+Rr)/2,(T+Bm)/2+32,CO.key,12,'center');
+        cI1.set(i1.toFixed(2)+' A');cI2.set(i2.toFixed(2)+' A');cIm.set(im.toFixed(2)+' A');
+      });
+    }});
+  }});
+
 /* ---------- §12  NODAL ANALYSIS / CIRCUIT SOLVER ---------- */
 section({id:'nodal',n:12,day:'LECTURE 5 · CIRCUITS',title:'Nodal Analysis (the fast way)',
   crumb:'Millman: $V=\\dfrac{\\sum \\varepsilon_k/R_k}{\\sum 1/R_k}$ · one unknown, one line',
   build(s,B){
-    s.append(B.lead('Instead of chasing currents around loops, pick the node potential as the single unknown. For a node fed by branches $(\\varepsilon_k,R_k)$ to a common ground, KCL gives one equation:'));
+    s.append(B.lead('Instead of chasing loop currents, take a <b>node potential</b> as the single unknown. The whole method is built on one block — the current in a branch running between two points of <i>known</i> potential.'));
+
+    s.append(B.h('<div style="font-family:var(--hand);color:var(--def);font-size:19px;margin:18px 0 4px">First, the branch-current formula</div>'));
+    s.append(B.p('Walk along a branch $A\\!\\to\\!B$ carrying current $i\'$ through a resistor $R$ and a cell $E$. Add the potential changes — a drop $-i\'R$ across $R$, and $+E$ when you cross the cell <i>along</i> its EMF arrow:'));
     s.append(B.deriv([
-      ['\\sum_k \\dfrac{V-\\varepsilon_k}{R_k}=0','KCL: branch currents leaving the node sum to zero'],
-      ['V=\\dfrac{\\sum_k \\varepsilon_k/R_k}{\\sum_k 1/R_k}','solve — Millman\'s theorem'],
+      ['V_A-i\'R+E=V_B','KVL along the branch $A\\to B$'],
+      ['i\'=\\dfrac{(V_A-V_B)+E}{R}','solve for the branch current'],
     ]));
-    s.append(B.key('V=\\dfrac{\\sum \\varepsilon_k/R_k}{\\sum 1/R_k}\\qquad i_k=\\dfrac{\\varepsilon_k-V}{R_k}','nodal'));
-    s.append(B.defn('Marking-of-potential rules (class)','(1) Any one node may be assigned $0$ V if the question doesn\'t fix it. (2) Don\'t introduce a new variable for a point joined by a resistance-less wire to a known-potential point — it carries the same potential.'));
+    s.append(B.key('i\'=\\dfrac{(V_A-V_B)+E}{R}','branch current'));
+    s.append(B.p('Two cells and two resistors in line? Just sum along the branch, each $E$ signed by the way you cross it:'));
+    s.append(B.key('i\'=\\dfrac{(V_A-V_B)+E_1-E_2}{R_1+R_2}','two elements'));
+    s.append(B.p('Travel the other way ($B\\!\\to\\!A$) and every sign flips together — the physical current is unchanged.'));
+
+    Demo(s,{title:'One branch — the building block',tag:'drag the potentials · watch i′ flip sign',aspect:0.42,build(api){
+      let VA=10,VB=4,E=3,R=2;
+      api.slider({label:'V_A',min:0,max:12,step:1,value:10,fmt:v=>v+' V',on:v=>VA=v});
+      api.slider({label:'V_B',min:0,max:12,step:1,value:4,fmt:v=>v+' V',on:v=>VB=v});
+      api.slider({label:'cell E (along A→B)',min:-6,max:6,step:1,value:3,fmt:v=>v+' V',on:v=>E=v});
+      api.slider({label:'R',min:1,max:6,step:1,value:2,fmt:v=>v+' Ω',on:v=>R=v});
+      const ci=api.chip('branch current i′','key'),cd=api.chip('direction','vec');
+      api.loop(()=>{const ctx=api.ctx,W=api.W,H=api.H,y=H*0.42;ctx.clearRect(0,0,W,H);
+        const i=((VA-VB)+E)/R, ax=W*0.12,bx=W*0.88,rx=W*0.40,ex=W*0.62;
+        ctx.strokeStyle=CO.muted;ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(ax,y);ctx.lineTo(bx,y);ctx.stroke();
+        ctx.strokeStyle=CO.neon;ctx.lineWidth=2;ctx.strokeRect(rx-22,y-9,44,18);glowText(ctx,'R '+R+'Ω',rx,y-20,CO.neon,11,'center');
+        ctx.strokeStyle=CO.ink;ctx.lineWidth=1.4;ctx.beginPath();ctx.moveTo(ex-6,y-13);ctx.lineTo(ex-6,y+13);ctx.stroke();
+        ctx.lineWidth=3.2;ctx.beginPath();ctx.moveTo(ex+6,y-8);ctx.lineTo(ex+6,y+8);ctx.stroke();
+        glowText(ctx,'E '+E+'V',ex,y-20,CO.def,11,'center');
+        ctx.fillStyle=CO.ink;ctx.beginPath();ctx.arc(ax,y,4,0,7);ctx.fill();ctx.beginPath();ctx.arc(bx,y,4,0,7);ctx.fill();
+        glowText(ctx,'A · '+VA+'V',ax,y+22,CO.key,12,'center');glowText(ctx,'B · '+VB+'V',bx,y+22,CO.key,12,'center');
+        const col=i>=0?CO.vec:CO.ratta, mid=H*0.74;
+        if(Math.abs(i)>1e-9){if(i>=0)arrow(ctx,W*0.30,mid,W*0.70,mid,col,2.4);else arrow(ctx,W*0.70,mid,W*0.30,mid,col,2.4);}
+        glowText(ctx,'i′ = '+i.toFixed(2)+' A',W*0.5,mid+20,col,12,'center');
+        ci.set(i.toFixed(2)+' A');cd.set(Math.abs(i)<1e-9?'no current':(i>0?'A → B':'B → A'));
+      });
+    }});
+
+    s.append(B.defn('Marking of potential (the class rules)','<b>(1)</b> Any one node may be called $0$ V when the question hasn\'t fixed a potential. <b>(2)</b> Don\'t invent a new variable for a point joined to a known-potential point by a <b>resistance-less wire</b> — it simply carries that same potential. Then let the lone remaining node be $x$ and apply KCL.'));
+
+    s.append(B.h('<div style="font-family:var(--hand);color:var(--def);font-size:19px;margin:22px 0 4px">KCL at the node → Millman</div>'));
+    s.append(B.p('Take the standard node $x$ fed by three branches to a common rail: $[E_1,R_1]$, $[R_2,E_2]$ (this cell reversed), and a bare $R$. Sum the currents leaving $x$ to zero, writing each with the branch formula above:'));
+    s.append(B.deriv([
+      ['\\dfrac{x-E_1}{R_1}+\\dfrac{x+E_2}{R_2}+\\dfrac{x}{R}=0','KCL: $\\sum i_{\\text{out}}=0$ — mind each cell\'s sign'],
+      ['x=\\dfrac{E_1/R_1-E_2/R_2}{1/R_1+1/R_2+1/R}','solve — Millman\'s theorem'],
+    ]));
+    s.append(B.key('x=\\dfrac{\\sum \\pm \\varepsilon_k/R_k}{\\sum 1/R_k}\\qquad i_k=\\dfrac{\\pm\\varepsilon_k-x}{R_k}','Millman (signed)'));
+    s.append(B.p('A cell takes $+$ if it drives current <i>toward</i> the node, $-$ if it opposes — the same signs as the branch formula. With every cell aiding, this collapses to the familiar $\\dfrac{\\sum \\varepsilon/R}{\\sum 1/R}$.'));
 
     Demo(s,{title:'Live nodal solver — three branches to one node',tag:'tweak ε, watch V',aspect:0.56,build(api){
       let e1=6,e2=4,e3=8,R1=2,R2=4,R3=4;
@@ -1163,10 +1540,50 @@ section({id:'nodal',n:12,day:'LECTURE 5 · CIRCUITS',title:'Nodal Analysis (the 
       });
     }});
 
+    s.append(Predict({id:'p-nodal-mark',
+      q:'<b>Worked example.</b> A node is fed $12$ A; from it two equal $2\\,\\Omega$ resistors run to ground ($0$ V), joined to each other by a resistance-less wire. The node potential is:',
+      opts:[{t:'$6$ V'},{t:'$12$ V',ok:true},{t:'$24$ V'},{t:'$3$ V'}],
+      ans:'The resistance-less wire keeps both $2\\,\\Omega$ at the same node, so they are in <b>parallel</b>: $2\\Vert2=1\\,\\Omega$, $V=12\\times1=12$ V. Each carries $12/2=6$ A — KCL check $6+6=12$ ✓.'}));
+    s.append(B.p('<b>The class worked example.</b> A rectangle. The top rail runs $A$–$2\\,\\Omega$–$x$–$4\\,\\Omega$–$B$; the left side is a $6$ V cell (so $V_A=6$), the right side a $4$ V cell ($V_B=4$), and a middle branch drops $4\\,\\Omega$ in series with $8$ V from $x$ down to the $0$ V bottom rail. That leaves $x$ as the only unknown — slide the EMFs and watch KCL balance:'));
+    Demo(s,{title:'The class worked example — solve for x',tag:'rectangle · one node, Σi = 0',aspect:0.58,build(api){
+      let eL=6,eR=4,eM=8;
+      api.slider({label:'left cell (→A)',min:0,max:12,step:1,value:6,fmt:v=>v+' V',on:v=>eL=v});
+      api.slider({label:'right cell (→B)',min:0,max:12,step:1,value:4,fmt:v=>v+' V',on:v=>eR=v});
+      api.slider({label:'middle cell',min:0,max:12,step:1,value:8,fmt:v=>v+' V',on:v=>eM=v});
+      const cX=api.chip('node x','key'),cA=api.chip('i (x→A)','vec'),cM=api.chip('i (x↓)','vec'),cB=api.chip('i (x→B)','vec'),cK=api.chip('Σi out','def');
+      api.loop(()=>{const ctx=api.ctx,W=api.W,H=api.H,X=f=>W*f,Y=f=>H*f;ctx.clearRect(0,0,W,H);
+        const x=(eL/2 + eM/4 + eR/4)/(1/2+1/4+1/4);
+        const iA=(x-eL)/2, iM=(x-eM)/4, iB=(x-eR)/4;
+        const wire=(p,q)=>{ctx.strokeStyle=CO.muted;ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(p[0],p[1]);ctx.lineTo(q[0],q[1]);ctx.stroke();};
+        const cell=(p,q,lab)=>{const mx=(p[0]+q[0])/2,my=(p[1]+q[1])/2;wire(p,[mx,my-9]);wire([mx,my+9],q);
+          ctx.strokeStyle=CO.ink;ctx.lineWidth=1.4;ctx.beginPath();ctx.moveTo(mx-12,my-3);ctx.lineTo(mx+12,my-3);ctx.stroke();
+          ctx.lineWidth=3.2;ctx.beginPath();ctx.moveTo(mx-7,my+4);ctx.lineTo(mx+7,my+4);ctx.stroke();
+          glowText(ctx,lab,mx-18,my,CO.def,11,'right');};
+        const rbox=(p,q,lab)=>{const mx=(p[0]+q[0])/2,my=(p[1]+q[1])/2;ctx.strokeStyle=CO.neon;ctx.lineWidth=2;
+          if(Math.abs(q[0]-p[0])>Math.abs(q[1]-p[1])){ctx.strokeRect(mx-20,my-8,40,16);wire(p,[mx-20,my]);wire([mx+20,my],q);glowText(ctx,lab,mx,my-16,CO.neon,11,'center');}
+          else{ctx.strokeRect(mx-8,my-18,16,36);wire(p,[mx,my-18]);wire([mx,my+18],q);glowText(ctx,lab,mx+22,my,CO.neon,11,'left');}};
+        const top=0.26,bot=0.80, A=[X(0.18),Y(top)],xn=[X(0.5),Y(top)],Bn=[X(0.82),Y(top)];
+        const Abot=[X(0.18),Y(bot)],xbot=[X(0.5),Y(bot)],Bbot=[X(0.82),Y(bot)];
+        wire(Abot,Bbot);glowText(ctx,'0 V',X(0.5),Y(bot)+15,CO.muted,11,'center');
+        rbox(A,xn,'2Ω');rbox(xn,Bn,'4Ω');
+        cell(Abot,A,eL+'V');cell(Bbot,Bn,eR+'V');
+        rbox(xn,[X(0.5),Y(0.5)],'4Ω');cell([X(0.5),Y(0.5)],xbot,eM+'V');
+        [['A',A],['B',Bn]].forEach(([l,p])=>{ctx.fillStyle=CO.ink;ctx.beginPath();ctx.arc(p[0],p[1],4,0,7);ctx.fill();
+          glowText(ctx,l,p[0],p[1]-13,CO.key,12,'center');});
+        ctx.fillStyle=CO.key;ctx.shadowColor=CO.key;ctx.shadowBlur=8;ctx.beginPath();ctx.arc(xn[0],xn[1],5,0,7);ctx.fill();ctx.shadowBlur=0;
+        glowText(ctx,'x = '+x.toFixed(2)+' V',xn[0],xn[1]-14,CO.key,13,'center');
+        cX.set(x.toFixed(2)+' V');cA.set(iA.toFixed(2)+' A');cM.set(iM.toFixed(2)+' A');cB.set(iB.toFixed(2)+' A');
+        cK.set((iA+iM+iB).toFixed(2)+' A ✓');
+      });
+    }});
+    s.append(Predict({id:'p-nodal-three',
+      q:'In that rectangle ($V_A=6$, $V_B=4$, middle $8$ V/$4\\,\\Omega$ to the $0$ V rail), the node potential $x=$ ?',
+      opts:[{t:'$5$ V'},{t:'$6$ V',ok:true},{t:'$8$ V'},{t:'$4.5$ V'}],
+      ans:'KCL at $x$: $\\dfrac{x-6}{2}+\\dfrac{x-8}{4}+\\dfrac{x-4}{4}=0\\Rightarrow 2(x-6)+(x-8)+(x-4)=0\\Rightarrow 4x=24\\Rightarrow x=6$ V. Then $i_{x\\to A}=\\tfrac{6-6}{2}=0$, $i_{x\\downarrow}=\\tfrac{6-8}{4}=-\\tfrac12$ A, $i_{x\\to B}=\\tfrac{6-4}{4}=\\tfrac12$ A — exactly the $0,\\,-\\tfrac12,\\,\\tfrac12$ from the notes.'}));
     s.append(PYQ({id:'pyq-millman',src:'JEE Main 2019',
       q:'Three parallel branches between a and b: [2 V, 1 Ω], [4 V, 2 Ω], [4 V, 2 Ω] (all EMFs aiding a→b). $V_{ab}$ is closest to:',
-      opts:[{t:'2.7 V'},{t:'2.3 V'},{t:'3.7 V'},{t:'3.3 V',ok:true}],
-      sol:'Millman: $V=\\dfrac{2/1+4/2+4/2}{1/1+1/2+1/2}=\\dfrac{6}{1.5}=\\tfrac{10}{3}\\approx 3.3$ V.',
+      opts:[{t:'2.7 V'},{t:'3.0 V',ok:true},{t:'3.7 V'},{t:'3.3 V'}],
+      sol:'Millman: $V=\\dfrac{2/1+4/2+4/2}{1/1+1/2+1/2}=\\dfrac{6}{2}=3.0$ V — the denominator is $1+\\tfrac12+\\tfrac12=2$ (sum of conductances), <b>not</b> 1.5.',
       trap:'Millman is just nodal analysis in one line — exactly the solver above.'}));
   }});
 /* ============================================================
@@ -1178,14 +1595,19 @@ section({id:'nodal',n:12,day:'LECTURE 5 · CIRCUITS',title:'Nodal Analysis (the 
 section({id:'power',n:13,day:'LECTURE 6 · POWER',title:'Power & Heating',
   crumb:'$P=VI=\\dfrac{V^2}{R}=I^2R$ · rated power · transmission',
   build(s,B){
-    s.append(B.lead('Power delivered to any device is the rate at which the electrostatic field does work on the charge passing through it:'));
+    s.append(B.lead('Power transmitted through any device is the rate at which the electrostatic field does work on the charge passing through it — power it can <b>deliver</b> (a resistor heating, a battery discharging) or <b>absorb</b> (a motor, a charging cell):'));
     s.append(B.deriv([
       ['dW=|dV|\\,dq','work to move charge $dq$ across a p.d. $V$'],
       ['P=\\dfrac{dW}{dt}=V\\dfrac{dq}{dt}=VI','divide by $dt$'],
     ]));
     s.append(B.key('P=VI=\\dfrac{V^2}{R}=I^2R','power'));
+    s.append(B.defn('Symbols & DC','$P$ = power transmitted through the device, $I$ = current through it, $V$ = p.d. across it. Throughout we assume <b>DC</b> — Direct Current, i.e. a constant current.'));
     s.append(B.defn('Which form to use','The three forms are equal only for a pure resistor ($V=IR$). For a <b>motor</b> or a charging cell use $P=VI$ <i>only</i> — there $V\\ne IR$. The $V^2/R$ and $I^2R$ forms are strictly the resistive heating (Joule\'s law).'));
-    s.append(B.defn('Rated power (NCERT)','A "100 W, 220 V" bulb means $R=\\dfrac{V_R^2}{P_R}=\\dfrac{220^2}{100}\\,\\Omega$. At any other voltage the actual power is $V^2/R$, not the rating. <b>In series the lower-watt bulb has the higher resistance</b> and glows brighter / fuses first.'));
+    s.append(B.defn('Rated power (NCERT)','A "100 W, 220 V" bulb means its <b>rated resistance</b> $R_B=\\dfrac{V_R^2}{W_R}=\\dfrac{220^2}{100}\\,\\Omega$ ($W_R$ = rated wattage). At any other voltage the actual power is $V^2/R$, not the rating. <b>In series the lower-watt bulb has the higher resistance</b> and glows brighter / fuses first.'));
+    s.append(Predict({id:'p-power-ratio',
+      q:'<b>Worked example.</b> Across a network ($12$ V total), the branches carry $8\\,\\text{V}/4R$, $4\\,\\text{V}/3R$, $4\\,\\text{V}/6R$. The powers $P_{4R}:P_{3R}:P_{6R}$ are in the ratio:',
+      opts:[{t:'$6:2:1$',ok:true},{t:'$1:2:6$'},{t:'$3:2:1$'},{t:'$4:3:6$'}],
+      ans:'Use $P=V^2/R$: $P_{4R}=\\dfrac{8^2}{4R}=\\dfrac{16}{R}$, $P_{3R}=\\dfrac{4^2}{3R}=\\dfrac{16}{3R}$, $P_{6R}=\\dfrac{4^2}{6R}=\\dfrac{8}{3R}$. Dividing by $\\tfrac{8}{3R}$: $\\;6:2:1$.'}));
 
     Demo(s,{title:'Power in a resistor',tag:'all three agree',aspect:0.46,build(api){
       let V=12,R=4;
@@ -1227,8 +1649,13 @@ section({id:'maxpower',n:14,day:'LECTURE 6 · POWER',title:'Maximum Power & the 
       ['P_{max}=\\dfrac{\\varepsilon^2}{4r}','at $R=r$, efficiency only 50%'],
     ]));
     s.append(B.key('P\\text{ is maximum at }R=r\\qquad R_1R_2=r^2','max power'));
-    s.append(B.defn('Two loads, same power','$P(R)$ is quadratic, so two different loads $R_1,R_2$ deliver equal power when $R_1R_2=r^2$ — the "twin" trick.'));
-    s.append(B.defn('Mechanical device — the motor','A motor of back-resistance $R$ on supply $V$, current $I$: input $=VI$, coil heating $=I^2R$, so useful mechanical power is'));
+    s.append(B.defn('Same result without calculus (AM–GM)','Write $P=\\dfrac{\\varepsilon^2}{\\left(\\sqrt R+\\tfrac{r}{\\sqrt R}\\right)^2}$. The two bracket terms have <b>constant product</b> $\\sqrt R\\cdot\\dfrac{r}{\\sqrt R}=r$, so their sum is least — and $P$ greatest — when they are <b>equal</b>: $\\sqrt R=\\dfrac{r}{\\sqrt R}\\Rightarrow R=r$.'));
+    s.append(B.defn('Two loads, same power','$P(R)$ is quadratic, so two different loads $R_1,R_2$ deliver equal power when $R_1R_2=r^2$ — the "twin" trick. Proof:'));
+    s.append(B.deriv([
+      ['P=\\dfrac{\\varepsilon^2R}{(R+r)^2}\\Rightarrow R^2+\\left(2r-\\dfrac{\\varepsilon^2}{P}\\right)R+r^2=0','clear the fraction — a quadratic in $R$'],
+      ['R_1R_2=r^2','product of the two roots (Vieta)'],
+    ]));
+    s.append(B.defn('Mechanical device — the motor','For a motor the three power forms are <b>not</b> equal: $P\\ne\\dfrac{V^2}{R}\\ne I^2R$ ✗, because $V\\ne IR$. Only $P=VI$ is the input. Of it, the coil dissipates $I^2R$ (heating), so the useful <b>mechanical</b> power is:'));
     s.append(B.key('P_m=VI-I^2R\\qquad (P_m)_{max}=\\dfrac{V^2}{4R}\\ \\text{at}\\ I=\\dfrac{V}{2R}\\qquad \\eta=1-\\dfrac{IR}{V}','motor','amber'));
 
     Demo(s,{title:'Power vs load — the matching hill',tag:'peak at R = r',aspect:0.5,build(api){
@@ -1269,6 +1696,10 @@ section({id:'maxpower',n:14,day:'LECTURE 6 · POWER',title:'Maximum Power & the 
       opts:[{t:'8 Ω',ok:true},{t:'4 Ω'},{t:'16 Ω'},{t:'2 Ω'}],
       sol:'Equal-power twins: $R_1R_2=r^2\\Rightarrow R_2=16/2=8\\,\\Omega$.',
       trap:'$P(R)$ is quadratic in $R$; the product of its two roots is $r^2$.'}));
+    s.append(Predict({id:'p-maxp-par',
+      q:'<b>Worked example.</b> A load $R$ draws power from two parallel cells $(\\varepsilon_1,R_1)\\,\\Vert\\,(\\varepsilon_2,R_2)$. Maximum power into $R$ occurs at $R=$ ?',
+      opts:[{t:'$\\dfrac{R_1R_2}{R_1+R_2}$',ok:true},{t:'$R_1+R_2$'},{t:'$\\sqrt{R_1R_2}$'},{t:'$\\dfrac{R_1+R_2}{2}$'}],
+      ans:'Reduce the source to its Thévenin form (§16): its internal resistance is $R_{eq}=R_1\\Vert R_2=\\dfrac{R_1R_2}{R_1+R_2}$. Maximum power transfer needs the load to match it, $R=R_{eq}=\\dfrac{R_1R_2}{R_1+R_2}$.'}));
   }});
 
 /* ---------- §15  WHEATSTONE BRIDGE ---------- */
@@ -1289,8 +1720,7 @@ section({id:'bridge',n:15,day:'LECTURE 7 · BRIDGES & THÉVENIN',title:'Wheatsto
       const cg=api.chip('galvanometer','key'),cs=api.chip('status');
       api.loop(t=>{const ctx=api.ctx,W=api.W,H=api.H;ctx.clearRect(0,0,W,H);
         const A=[W*0.16,H*0.5],C=[W*0.74,H*0.5],Bp=[W*0.45,H*0.22],D=[W*0.45,H*0.78];
-        const edge=(p,q,lab,col)=>{ctx.strokeStyle=col;ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(p[0],p[1]);ctx.lineTo(q[0],q[1]);ctx.stroke();
-          glowText(ctx,lab,(p[0]+q[0])/2,(p[1]+q[1])/2-8,col,12,'center');};
+        const edge=(p,q,lab,col)=>rRes(ctx,p,q,lab,col);
         const bal=Math.abs(R1/R2-R3/R4)<1e-9;
         edge(A,Bp,'R₁='+R1,CO.neon);edge(Bp,C,'R₂='+R2,CO.neon);
         edge(A,D,'R₃='+R3,CO.neon);edge(D,C,'R₄='+R4,CO.neon);
@@ -1304,6 +1734,14 @@ section({id:'bridge',n:15,day:'LECTURE 7 · BRIDGES & THÉVENIN',title:'Wheatsto
         [A,C,Bp,D].forEach(p=>{ctx.fillStyle=CO.ink;ctx.beginPath();ctx.arc(p[0],p[1],3,0,7);ctx.fill();});
         glowText(ctx,'A',A[0]-12,A[1],CO.muted,12,'right');glowText(ctx,'C',C[0]+12,C[1],CO.muted,12,'left');
         glowText(ctx,'B',Bp[0],Bp[1]-14,CO.muted,11,'center');glowText(ctx,'D',D[0],D[1]+16,CO.muted,11,'center');
+        // driving EMF across the A–C diagonal (an external branch below the diamond)
+        const byb=H*0.94, bxm=(A[0]+C[0])/2;
+        ctx.strokeStyle=CO.muted;ctx.lineWidth=1.4;
+        ctx.beginPath();ctx.moveTo(A[0],A[1]);ctx.lineTo(A[0],byb);ctx.lineTo(bxm-6,byb);
+        ctx.moveTo(bxm+6,byb);ctx.lineTo(C[0],byb);ctx.lineTo(C[0],C[1]);ctx.stroke();
+        ctx.strokeStyle=CO.ink;ctx.lineWidth=1.4;ctx.beginPath();ctx.moveTo(bxm-6,byb-9);ctx.lineTo(bxm-6,byb+9);ctx.stroke();  // + (long)
+        ctx.lineWidth=3.2;ctx.beginPath();ctx.moveTo(bxm+6,byb-5);ctx.lineTo(bxm+6,byb+5);ctx.stroke();                          // − (short)
+        glowText(ctx,'ε',bxm+16,byb,CO.muted,12,'left');
         // imbalance needle inside G
         const im=Math.max(-1,Math.min(1,(R1/R2-R3/R4)));
         ctx.strokeStyle=bal?CO.def:CO.key;ctx.lineWidth=1.4;ctx.beginPath();ctx.moveTo(gm,gn);
@@ -1350,8 +1788,11 @@ section({id:'thevenin',n:16,day:'LECTURE 7 · BRIDGES & THÉVENIN',title:"Théve
         // left: two branches to a node
         const nx=W*0.30,ny=H*0.4,gy=H*0.82;
         ctx.strokeStyle=CO.muted;ctx.lineWidth=1.4;
-        const br=(x,e,R,lab)=>{ctx.beginPath();ctx.moveTo(nx,ny);ctx.lineTo(x,ny+14);ctx.lineTo(x,gy);ctx.stroke();
-          glowText(ctx,lab+'='+e+'V',x,(ny+gy)/2-6,CO.def,11,'center');glowText(ctx,R+'Ω',x,(ny+gy)/2+10,CO.muted,11,'center');};
+        const br=(x,e,R,lab)=>{
+          ctx.strokeStyle=CO.muted;ctx.lineWidth=1.4;ctx.beginPath();ctx.moveTo(nx,ny);ctx.lineTo(x,ny+14);ctx.stroke();
+          const midp=[x,(ny+14+gy)/2];
+          rCell(ctx,[x,ny+14],midp,lab+'='+e+'V');
+          rRes(ctx,midp,[x,gy],R+'Ω',CO.neon);};
         br(W*0.16,e1,R1,'ε₁');br(W*0.42,e2,R2,'ε₂');
         ctx.beginPath();ctx.moveTo(W*0.08,gy);ctx.lineTo(W*0.46,gy);ctx.stroke();
         ctx.fillStyle=CO.key;ctx.beginPath();ctx.arc(nx,ny,4,0,7);ctx.fill();
@@ -1369,10 +1810,18 @@ section({id:'thevenin',n:16,day:'LECTURE 7 · BRIDGES & THÉVENIN',title:"Théve
       });
     }});
 
+    s.append(Predict({id:'p-thev-1',
+      q:'<b>Worked example.</b> A source $(\\varepsilon,3R)\\,\\Vert\\,(3\\varepsilon,6R)$ feeds a load. Its Thévenin $\\varepsilon_{eq}$ and $R_{eq}$ are:',
+      opts:[{t:'$\\varepsilon_{eq}=\\tfrac{5\\varepsilon}{3},\\ R_{eq}=2R$',ok:true},{t:'$2\\varepsilon,\\ 9R$'},{t:'$\\tfrac{5\\varepsilon}{3},\\ 9R$'},{t:'$\\tfrac{4\\varepsilon}{3},\\ 2R$'}],
+      ans:'Open-circuit (Millman): $\\varepsilon_{eq}=\\dfrac{\\varepsilon/3R+3\\varepsilon/6R}{1/3R+1/6R}=\\dfrac{5\\varepsilon/6R}{1/2R}=\\dfrac{5\\varepsilon}{3}$. Kill the EMFs: $R_{eq}=3R\\Vert6R=2R$. The box $=(\\tfrac{5\\varepsilon}{3},\\,2R)$ in series with the load.'}));
+    s.append(Predict({id:'p-thev-2',
+      q:'<b>Worked example.</b> A source $(\\varepsilon,R)\\,\\Vert\\,(2R)$ (second branch a pure $2R$). By the nodal route $\\dfrac{x-\\varepsilon}{R}+\\dfrac{x}{2R}=0$, the Thévenin values are:',
+      opts:[{t:'$\\varepsilon_{eq}=\\tfrac{2\\varepsilon}{3},\\ R_{eq}=\\tfrac{2R}{3}$',ok:true},{t:'$\\tfrac{\\varepsilon}{3},\\ \\tfrac{2R}{3}$'},{t:'$\\tfrac{2\\varepsilon}{3},\\ 3R$'},{t:'$\\varepsilon,\\ 2R$'}],
+      ans:'Nodal: $x\\!\\left(\\tfrac1R+\\tfrac1{2R}\\right)=\\tfrac{\\varepsilon}{R}\\Rightarrow x=\\tfrac{2\\varepsilon}{3}=\\varepsilon_{eq}$. Kill the EMF: $R_{eq}=R\\Vert2R=\\tfrac{2R}{3}$. (Short the terminals, load $R=0$: $i_{sc}=\\varepsilon_{eq}/R_{eq}=\\varepsilon/R$.)'}));
     s.append(PYQ({id:'pyq-thev-millman',src:'JEE Main 2019',
       q:'Three parallel branches a→b: [2 V, 1 Ω], [4 V, 2 Ω], [4 V, 2 Ω] (EMFs aiding). The Thévenin/open-circuit voltage $V_{ab}$ ≈',
-      opts:[{t:'2.7 V'},{t:'3.3 V',ok:true},{t:'3.7 V'},{t:'5 V'}],
-      sol:'$\\varepsilon_{eq}=\\dfrac{2/1+4/2+4/2}{1/1+1/2+1/2}=\\dfrac{6}{1.5}\\approx3.3$ V.',
+      opts:[{t:'2.7 V'},{t:'3.0 V',ok:true},{t:'3.7 V'},{t:'5 V'}],
+      sol:'$\\varepsilon_{eq}=\\dfrac{2/1+4/2+4/2}{1/1+1/2+1/2}=\\dfrac{6}{2}=3.0$ V — the denominator $1+\\tfrac12+\\tfrac12=2$ (not 1.5).',
       trap:'Open-circuit voltage = Millman value with no load attached.'}));
   }});
 /* ============================================================
@@ -1386,7 +1835,10 @@ section({id:'meterbridge',n:17,day:'LECTURE 8 · MEASUREMENT',title:'Meter Bridg
   build(s,B){
     s.append(B.lead('A meter bridge is a Wheatstone bridge whose lower two arms are a single <b>uniform 1 m wire</b>. The jockey taps the wire at length $l$ (cm); the two pieces have resistance ratio $l:(100-l)$. Slide until the galvanometer reads zero — the <b>null point</b>.'));
     s.append(B.key('\\dfrac{R_x}{R_0}=\\dfrac{l}{100-l}\\ \\Longrightarrow\\ R_x=\\dfrac{l}{100-l}\\,R_0','null'));
-    s.append(B.defn('Accuracy & end correction','Sensitivity is best when the null sits near the <b>middle</b> (≈50 cm) — choose $R_0$ close to $R_x$. Real bridges add small <b>end corrections</b> (extra wire at the soldered ends): $\\dfrac{R_x}{R_0}=\\dfrac{l+\\alpha}{(100-l)+\\beta}$. The <b>post office box</b> is the same idea with switchable ratio arms.'));
+    s.append(B.defn('Why it works — the Wheatstone equivalent','The two gaps hold $R_x$ and the known box $R_0$; the wire\'s pieces $l_1=l$ and $l_2=100-l$ are the lower arms (the end strips are thick <b>copper, $R\\to0$</b>). The galvanometer hangs from the jockey $B$ to the gap-junction $D$. At the null it reads zero, so the bridge balances:'));
+    s.append(B.key('\\dfrac{R_x}{R_0}=\\dfrac{R_1}{R_2}=\\dfrac{l_1}{l_2}=\\dfrac{l}{100-l}','balance'));
+    s.append(B.defn('Accuracy','Sensitivity is best when the null sits near the <b>middle</b> (≈50 cm) — choose the box $R_0$ close to $R_x$, then re-balance.'));
+    s.append(B.defn('End correction','Extra wire at the soldered ends shifts the null. Model it with corrections $\\Delta l_1$ (screw end) and $\\Delta l_2$ (welding end) — both <b>always positive</b> and supplied in the problem: $\\dfrac{R_x}{R_0}=\\dfrac{l+\\Delta l_1}{(100-l)+\\Delta l_2}$.'));
 
     Demo(s,{title:'Find the null point — drag the jockey',tag:'galvanometer → 0',aspect:0.5,build(api){
       let R0=4, Xpool=[2,3,5,6,8], X=5, jf=0.62;
@@ -1413,6 +1865,14 @@ section({id:'meterbridge',n:17,day:'LECTURE 8 · MEASUREMENT',title:'Meter Bridg
         ctx.strokeStyle=CO.muted;ctx.lineWidth=1.4;
         ctx.beginPath();ctx.moveTo(x0()+W*0.13,gapY+11);ctx.lineTo(x0(),wy);ctx.moveTo(x1()-W*0.13,gapY+11);ctx.lineTo(x1(),wy);
         ctx.moveTo(x0()+W*0.13+50,gapY);ctx.lineTo(x1()-W*0.13-50,gapY);ctx.stroke();
+        // driver cell across the two wire ends — the EMF that makes the bridge carry current
+        const byb=H*0.92,cxm=W*0.5;
+        ctx.strokeStyle=CO.muted;ctx.lineWidth=1.4;
+        ctx.beginPath();ctx.moveTo(x0(),wy);ctx.lineTo(x0(),byb);ctx.lineTo(cxm-8,byb);
+        ctx.moveTo(cxm+8,byb);ctx.lineTo(x1(),byb);ctx.lineTo(x1(),wy);ctx.stroke();
+        ctx.strokeStyle=CO.ink;ctx.lineWidth=1.4;ctx.beginPath();ctx.moveTo(cxm-8,byb-9);ctx.lineTo(cxm-8,byb+9);ctx.stroke();  // + (long)
+        ctx.lineWidth=3.2;ctx.beginPath();ctx.moveTo(cxm+8,byb-5);ctx.lineTo(cxm+8,byb+5);ctx.stroke();                          // − (short)
+        glowText(ctx,'ε (driver + key)',cxm,byb+15,CO.muted,11,'center');
         // jockey
         const jx=x0()+(x1()-x0())*jf;
         const imb=X*(100-l)-R0*l, bal=Math.abs(l-lbal)<1.2;
@@ -1431,6 +1891,22 @@ section({id:'meterbridge',n:17,day:'LECTURE 8 · MEASUREMENT',title:'Meter Bridg
       opts:[{t:'3 Ω',ok:true},{t:'4 Ω'},{t:'5 Ω'},{t:'6 Ω'}],
       sol:'$l_1+l_2=100$ and $l_2-l_1=20\\Rightarrow 40,60$. $X=2\\times60/40=3\\,\\Omega$.',
       trap:'Interchanging mirrors the null about the 50 cm mark.'}));
+    s.append(Predict({id:'p-mb-acc',
+      q:'<b>Worked example.</b> With the box $R_0=50\\,\\Omega$ the null comes at $l=20$ cm. Find $R_x$, and say where to reset the box for an accurate reading.',
+      opts:[{t:'$12.5\\,\\Omega$; reset box ≈ 12.5 Ω',ok:true},{t:'$200\\,\\Omega$; box ≈ 200 Ω'},{t:'$50\\,\\Omega$; leave it'},{t:'$25\\,\\Omega$; box ≈ 25 Ω'}],
+      ans:'$R_x=\\dfrac{l}{100-l}R_0=\\dfrac{20}{80}\\times50=12.5\\,\\Omega$. A null at 20 cm is far from centre (poor sensitivity), so reset the box to $\\approx R_x=12.5\\,\\Omega$ and the next balance lands near 50 cm.'}));
+
+    s.append(B.h('<div style="font-family:var(--hand);color:var(--def);font-size:19px;margin:24px 0 4px">Post Office Box</div>'));
+    s.append(B.p('A <b>post office box</b> packs the same Wheatstone bridge into a box of plug resistances — used to measure an unknown $X$. Two <b>ratio arms</b> $R_1,R_2$ (each settable to $10,100$ or $1000\\,\\Omega$) and a variable arm $R$; the unknown $X$ and a galvanometer complete the bridge. At balance:'));
+    s.append(B.key('\\dfrac{X}{R}=\\dfrac{R_1}{R_2}\\ \\Longrightarrow\\ X=R\\,\\dfrac{R_1}{R_2}','P.O. box'));
+    s.append(B.p('With $R_1=R_2$ it reads $X=R$ directly. Refine by raising $R_2/R_1$ ten-fold each round (and press the <b>inverting key</b> to reverse the battery, cancelling thermo-EMFs) — <b>successive approximation</b>:'));
+    s.append(B.h('<table style="width:100%;border-collapse:collapse;margin:8px 0 4px;font-size:14px;color:var(--ink)">'+
+      '<tr style="color:var(--def);text-align:left"><th style="padding:5px 10px;border-bottom:1px solid #2a3647">Step</th><th style="padding:5px 10px;border-bottom:1px solid #2a3647">R₁</th><th style="padding:5px 10px;border-bottom:1px solid #2a3647">R₂</th><th style="padding:5px 10px;border-bottom:1px solid #2a3647">R at balance</th><th style="padding:5px 10px;border-bottom:1px solid #2a3647">X = R·R₁/R₂</th></tr>'+
+      '<tr><td style="padding:5px 10px">1</td><td style="padding:5px 10px">10</td><td style="padding:5px 10px">10</td><td style="padding:5px 10px">12–13</td><td style="padding:5px 10px;color:var(--vec)">12–13</td></tr>'+
+      '<tr><td style="padding:5px 10px">2</td><td style="padding:5px 10px">10</td><td style="padding:5px 10px">100</td><td style="padding:5px 10px">124–125</td><td style="padding:5px 10px;color:var(--vec)">12.4–12.5</td></tr>'+
+      '<tr><td style="padding:5px 10px">3</td><td style="padding:5px 10px">10</td><td style="padding:5px 10px">1000</td><td style="padding:5px 10px">1243–1244</td><td style="padding:5px 10px;color:var(--vec)">12.43–12.44</td></tr>'+
+      '</table>'));
+    s.append(B.p('Averaging the last bracket: $X=\\dfrac{12.43+12.44}{2}=\\mathbf{12.435\\ \\Omega}$.'));
   }});
 
 /* ---------- §18  POTENTIOMETER ---------- */
@@ -1439,42 +1915,98 @@ section({id:'potentiometer',n:18,day:'LECTURE 8 · MEASUREMENT',title:'Potentiom
   build(s,B){
     s.append(B.lead('A potentiometer measures a p.d. by <b>balancing</b> it against the drop along a uniform wire — at balance <b>no current</b> is drawn from the cell under test, so it reads the true EMF, not the terminal voltage. A voltmeter can never do that.'));
     s.append(B.key('\\varepsilon=\\dfrac{l}{l_0}\\,V_0\\qquad \\dfrac{\\varepsilon_1}{\\varepsilon_2}=\\dfrac{l_1}{l_2}','balance'));
-    s.append(B.defn('Internal resistance experiment (class)','Balance the cell open (length $l_1$), then with a shunt $R$ across it (length $l_2$). Since the shunted balance reads the terminal voltage $\\dfrac{\\varepsilon R}{R+r}$:'));
-    s.append(B.key('r=R\\left(\\dfrac{l_1-l_2}{l_2}\\right)=R\\left(\\dfrac{l_1}{l_2}-1\\right)','internal r','amber'));
-    s.append(B.defn('Sensitivity & cautions','Longer wire / smaller potential gradient ⟹ more sensitive. The driver p.d. must <b>exceed</b> the EMF being measured, and the +/− polarities of the two circuits must match — otherwise no null exists anywhere.'));
+    s.append(B.p('The driver cell sends a steady current down a uniform wire, creating a uniform <b>potential gradient</b>. The driver loop is the <b>primary</b> circuit, the test cell the <b>secondary</b>. At the null the galvanometer is zero, so <b>no current flows in the secondary</b> — the two circuits then behave as <b>independent</b>, and the tapped p.d. is $\\dfrac{l_1}{l_1+l_2}V_0$.'));
+    s.append(Predict({id:'p-pot-principle',
+      q:'<b>Principle (worked example).</b> A $20$ V driver feeds a $3\\,\\Omega$–$2\\,\\Omega$ divider; the secondary taps the junction with the galvanometer nulled ($i=0$). The tapped potential is:',
+      opts:[{t:'$8$ V',ok:true},{t:'$12$ V'},{t:'$10$ V'},{t:'$4$ V'}],
+      ans:'No current in the secondary ⟹ the $3\\,\\Omega$ and $2\\,\\Omega$ act as a pure divider: $x=\\dfrac{2}{3+2}\\times20=8$ V. (Nodal with $i=0$: $\\dfrac{x-20}{3}+\\dfrac{x}{2}=0\\Rightarrow x=8$ V.)'}));
+    s.append(B.defn('Three standard experiments','The potentiometer does three jobs: <b>(1)</b> measure a cell\'s EMF, $\\varepsilon=\\dfrac{l}{l_0}V_0$ (driver + rheostat sets the gradient); <b>(2)</b> compare two EMFs; <b>(3)</b> find a cell\'s internal resistance.'));
+    s.append(B.defn('(2) Comparing two EMFs','With keys $K_1,K_2$: close $K_1$ only ⟹ balance $l_1$, so $\\varepsilon_1=\\dfrac{l_1}{l_0}V_0$; close $K_2$ only ⟹ balance $l_2$, so $\\varepsilon_2=\\dfrac{l_2}{l_0}V_0$. Dividing one by the other:'));
+    s.append(B.key('\\dfrac{\\varepsilon_1}{\\varepsilon_2}=\\dfrac{l_1}{l_2}','compare EMFs'));
+    s.append(B.defn('(3) Internal resistance — full derivation','Balance the cell <b>open</b> ⟹ length $l_1$, $\\varepsilon=\\dfrac{l_1}{l_0}V_0$. Now close a known shunt $R$ across it ⟹ length $l_2$. The loaded cell\'s terminal voltage balances (nodal: $\\dfrac{x}{R}+\\dfrac{x-\\varepsilon}{r}=0\\Rightarrow x=\\dfrac{\\varepsilon R}{R+r}$):'));
+    s.append(B.deriv([
+      ['\\dfrac{l_2}{l_0}V_0=\\dfrac{\\varepsilon R}{R+r}','shunted balance = terminal voltage'],
+      ['\\dfrac{R}{R+r}=\\dfrac{l_2}{l_1}\\Rightarrow Rl_1=Rl_2+rl_2','divide by the open balance'],
+      ['r=R\\dfrac{l_1-l_2}{l_2}=R\\left(\\dfrac{l_1}{l_2}-1\\right)','solve for $r$'],
+    ]));
+    s.append(B.key('r=R\\left(\\dfrac{l_1}{l_2}-1\\right)','internal r','amber'));
+    Demo(s,{title:'Internal resistance — two balances',tag:'open vs shunted · r = R(l₁/l₂ − 1)',aspect:0.46,build(api){
+      let eps=2,r=1,R=2;
+      api.slider({label:'cell ε',min:1,max:6,step:0.5,value:2,fmt:v=>v.toFixed(1)+' V',on:v=>eps=v});
+      api.slider({label:'internal r',min:0.5,max:4,step:0.5,value:1,fmt:v=>v.toFixed(1)+' Ω',on:v=>r=v});
+      api.slider({label:'shunt R (closed)',min:1,max:8,step:1,value:2,fmt:v=>v+' Ω',on:v=>R=v});
+      const c1=api.chip('l₁ (open)','def'),c2=api.chip('l₂ (shunted)','vec'),cr=api.chip('r = R(l₁/l₂−1)','key');
+      api.loop(()=>{const ctx=api.ctx,W=api.W,H=api.H;ctx.clearRect(0,0,W,H);
+        const Vmax=8;                                   // driver p.d. across the full 100 cm wire
+        const l1=eps/Vmax*100, Vt=eps*R/(R+r), l2=Vt/Vmax*100, rCalc=R*(l1/l2-1);
+        const x0=W*0.08,x1=W*0.92,wy=H*0.34;
+        ctx.strokeStyle=CO.neon;ctx.lineWidth=4;ctx.beginPath();ctx.moveTo(x0,wy);ctx.lineTo(x1,wy);ctx.stroke();
+        glowText(ctx,'0 cm',x0,wy-14,CO.muted,10,'left');glowText(ctx,'100 cm',x1,wy-14,CO.muted,10,'right');
+        const mark=(l,col,lab,yo)=>{const mx=x0+(x1-x0)*Math.min(l,100)/100;
+          ctx.fillStyle=col;ctx.beginPath();ctx.moveTo(mx,wy-2);ctx.lineTo(mx-5,wy-12);ctx.lineTo(mx+5,wy-12);ctx.closePath();ctx.fill();
+          ctx.strokeStyle=col;ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(mx,wy+2);ctx.lineTo(mx,wy+10+yo);ctx.stroke();
+          glowText(ctx,lab+' '+l.toFixed(1)+' cm',mx,wy+22+yo,col,11,'center');};
+        mark(l1,CO.def,'l₁',0);mark(l2,CO.vec,'l₂',26);
+        glowText(ctx,'open: balances at ε   ·   shunt closed: balances at εR/(R+r) < ε',W*0.5,H*0.84,CO.muted,11,'center');
+        c1.set(l1.toFixed(1)+' cm');c2.set(l2.toFixed(1)+' cm');cr.set(rCalc.toFixed(2)+' Ω');
+      });
+    }});
+    s.append(B.defn('Sensitivity & accuracy','Sensitivity $\\propto \\dfrac{1}{\\text{potential gradient}}$ — a longer wire / smaller gradient is more sensitive, hence more accurate. For best accuracy take the null near the <b>far end</b> of the wire (largest $l$ ⟹ smallest fractional error) — note this differs from the meter bridge\'s "middle" rule.'));
+    s.append(B.defn('Two cautions','<b>(1) Matching polarity:</b> the $+$ of the secondary must face the $+$ of the driver — else the galvanometer deflects the same way everywhere and <b>no null exists</b>. <b>(2)</b> the driver p.d. must <b>exceed</b> the EMF being measured (secondary p.d. $<$ primary p.d.), otherwise the balance point falls off the wire.'));
+    s.append(B.defn('Rheostat — two wirings','A rheostat is a resistance coil with a sliding contact. <b>Two-terminal</b> (one end + slider) = a <b>variable resistance</b> $0\\to R_0$ — it sets the driver current. <b>Three-terminal</b> (both ends + slider) = a <b>potential divider</b> — it taps any fraction of $V_{in}$ as $V_{out}$.'));
 
-    Demo(s,{title:'Balance the test cell — drag the jockey',tag:'no current at null',aspect:0.46,build(api){
+    Demo(s,{title:'The complete potentiometer — drag the jockey',tag:'primary drives the wire · secondary nulls at balance',aspect:0.64,build(api){
       let V0=10, eps=6, jf=0.45;
-      api.slider({label:'driver p.d. V₀ (over 100 cm)',min:4,max:12,step:1,value:10,fmt:v=>v+' V',on:v=>V0=v});
+      api.slider({label:'driver p.d. V₀ (across the wire)',min:4,max:12,step:1,value:10,fmt:v=>v+' V',on:v=>V0=v});
       api.slider({label:'test cell ε',min:1,max:11,step:0.5,value:6,fmt:v=>v.toFixed(1)+' V',on:v=>eps=v});
       const cl=api.chip('balance length','vec'),ce=api.chip('ε read','key'),cs=api.chip('galvanometer');
-      const x0=()=>api.W*0.08,x1=()=>api.W*0.92;
+      const xA=()=>api.W*0.14, xB=()=>api.W*0.90;
       api.pointer({down(p){set(p);},move(p,down){if(down)set(p);}});
-      function set(p){jf=Math.max(0.01,Math.min(0.99,(p.x-x0())/(x1()-x0())));}
-      api.loop(t=>{const ctx=api.ctx,W=api.W,H=api.H,wy=H*0.4;ctx.clearRect(0,0,W,H);
-        const Vl=jf*V0, lbal=eps/V0*100, noNull=eps>V0;
-        // driver wire with gradient shading
-        for(let k=0;k<60;k++){const xa=x0()+(x1()-x0())*k/60,xb=x0()+(x1()-x0())*(k+1)/60;
-          ctx.strokeStyle='rgba(232,255,42,'+(0.25+0.5*k/60)+')';ctx.lineWidth=4;ctx.beginPath();ctx.moveTo(xa,wy);ctx.lineTo(xb,wy);ctx.stroke();}
-        glowText(ctx,'driver +',x0(),wy-14,CO.muted,11,'left');glowText(ctx,'0 V',x1(),wy-14,CO.muted,11,'right');
-        // jockey + galvanometer + test cell below
-        const jx=x0()+(x1()-x0())*jf;
-        const bal=!noNull&&Math.abs(jf*100-lbal)<1.5;
-        ctx.strokeStyle=bal?CO.def:CO.key;ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(jx,wy);ctx.lineTo(jx,H*0.66);ctx.stroke();
-        const gm=jx,gn=H*0.66;ctx.fillStyle='#0a0e13';ctx.beginPath();ctx.arc(gm,gn,11,0,7);ctx.fill();
-        ctx.strokeStyle=bal?CO.def:CO.key;ctx.beginPath();ctx.arc(gm,gn,11,0,7);ctx.stroke();glowText(ctx,'G',gm,gn,bal?CO.def:CO.key,11,'center');
-        // test cell glyph
-        ctx.strokeStyle=CO.ink;ctx.lineWidth=1.4;ctx.beginPath();ctx.moveTo(gm-30,H*0.84);ctx.lineTo(gm+30,H*0.84);
-        ctx.moveTo(gm,H*0.66+11);ctx.lineTo(gm,H*0.84);ctx.stroke();
-        glowText(ctx,'ε='+eps+'V',gm+34,H*0.84,CO.def,11,'left');
-        // jockey tri
-        ctx.fillStyle=CO.vec;ctx.beginPath();ctx.moveTo(jx,wy-2);ctx.lineTo(jx-6,wy-12);ctx.lineTo(jx+6,wy-12);ctx.closePath();ctx.fill();
+      function set(p){jf=Math.max(0.01,Math.min(0.99,(p.x-xA())/(xB()-xA())));}
+      api.loop(()=>{const ctx=api.ctx,W=api.W,H=api.H,wy=H*0.50,A=xA(),Bx=xB();ctx.clearRect(0,0,W,H);
+        const lbal=eps/V0*100, noNull=eps>V0, jx=A+(Bx-A)*jf, bal=!noNull&&Math.abs(jf*100-lbal)<1.5, Vl=jf*V0;
+        const wire=(x1,y1,x2,y2,col,w)=>{ctx.strokeStyle=col||CO.muted;ctx.lineWidth=w||1.6;ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();};
+        // ---- PRIMARY circuit: driver cell + rheostat, looped across the wire AB ----
+        const topY=H*0.15, bx=A+(Bx-A)*0.30, rx=A+(Bx-A)*0.62;
+        wire(A,wy,A,topY);wire(Bx,wy,Bx,topY);                       // verticals
+        wire(A,topY,bx-12,topY);                                      // to battery
+        ctx.strokeStyle=CO.ink;ctx.lineWidth=1.4;ctx.beginPath();ctx.moveTo(bx-12,topY-12);ctx.lineTo(bx-12,topY+12);ctx.stroke();
+        ctx.lineWidth=3.4;ctx.beginPath();ctx.moveTo(bx,topY-7);ctx.lineTo(bx,topY+7);ctx.stroke();
+        glowText(ctx,'driver',bx-8,topY-19,CO.muted,10,'center');
+        wire(bx,topY,rx-22,topY);                                     // to rheostat
+        ctx.strokeStyle=CO.ratta;ctx.lineWidth=2;ctx.strokeRect(rx-22,topY-9,44,18);
+        arrow(ctx,rx-16,topY+13,rx+16,topY-13,CO.ratta,1.6);          // slider arrow
+        glowText(ctx,'rheostat',rx,topY-19,CO.ratta,10,'center');
+        wire(rx+22,topY,Bx,topY);
+        glowText(ctx,'Primary circuit (P.C.)',(A+Bx)/2,topY-32,CO.def,12,'center');
+        // ---- the potentiometer WIRE AB (uniform gradient, A = high) ----
+        for(let k=0;k<60;k++){const xa=A+(Bx-A)*k/60,xb=A+(Bx-A)*(k+1)/60;
+          ctx.strokeStyle='rgba(232,255,42,'+(0.30+0.55*(1-k/60))+')';ctx.lineWidth=5;ctx.beginPath();ctx.moveTo(xa,wy);ctx.lineTo(xb,wy);ctx.stroke();}
+        glowText(ctx,'A · 0 cm',A,wy-13,CO.muted,10,'center');glowText(ctx,'B · 100 cm',Bx,wy-13,CO.muted,10,'center');
+        // jockey
+        ctx.fillStyle=CO.vec;ctx.beginPath();ctx.moveTo(jx,wy-2);ctx.lineTo(jx-7,wy-13);ctx.lineTo(jx+7,wy-13);ctx.closePath();ctx.fill();
+        glowText(ctx,'J',jx,wy-23,CO.vec,11,'center');
+        // ---- SECONDARY circuit: A → test cell → G → up to jockey J ----
+        const botY=H*0.90, cx2=A+(Bx-A)*0.16, gx=A+(Bx-A)*0.42, midY=H*0.70, gc=bal?CO.def:CO.key;
+        wire(A,wy,A,botY);                                            // down from A
+        wire(A,botY,cx2-12,botY);
+        ctx.strokeStyle=CO.ink;ctx.lineWidth=1.4;ctx.beginPath();ctx.moveTo(cx2-12,botY-11);ctx.lineTo(cx2-12,botY+11);ctx.stroke();
+        ctx.lineWidth=3.4;ctx.beginPath();ctx.moveTo(cx2,botY-7);ctx.lineTo(cx2,botY+7);ctx.stroke();
+        glowText(ctx,'ε = '+eps+' V',cx2-4,botY+18,CO.def,10,'center');
+        wire(cx2,botY,gx-13,botY);
+        ctx.fillStyle='#0a0e13';ctx.beginPath();ctx.arc(gx,botY,13,0,7);ctx.fill();ctx.strokeStyle=gc;ctx.lineWidth=1.8;ctx.beginPath();ctx.arc(gx,botY,13,0,7);ctx.stroke();glowText(ctx,'G',gx,botY,gc,12,'center');
+        wire(gx,botY-13,gx,midY,gc,1.8);wire(gx,midY,jx,midY,gc,1.8);wire(jx,midY,jx,wy,gc,1.8);
+        glowText(ctx,'Secondary',gx+(jx>gx?0:0),botY+34,CO.vec,11,'center');
         cl.set(noNull?'—':(jf*100).toFixed(1)+' cm');
         ce.set(bal?(jf*V0).toFixed(2)+' V':'— null at '+lbal.toFixed(0)+' cm —');
         cs.set(noNull?'no null! ε > V₀':(bal?'✓ balanced · no current drawn':(Vl<eps?'deflects (go right)':'deflects (go left)')));
       });
     }});
 
+    s.append(Predict({id:'p-pot-emf',
+      q:'<b>Worked example.</b> A $20$ V driver feeds a $3\\,\\Omega$ series resistance and a $5$ m wire of total resistance $5\\,\\Omega$. A cell nulls the galvanometer at $1.5$ m. Its EMF is:',
+      opts:[{t:'$3.75$ V',ok:true},{t:'$6$ V'},{t:'$1.5$ V'},{t:'$8$ V'}],
+      ans:'Primary current $i=\\dfrac{20}{3+5}=2.5$ A. The wire is $1\\,\\Omega$/m, so the $1.5$ m balancing length is $1.5\\,\\Omega$ and drops $\\varepsilon=i\\times1.5=\\dfrac{20}{8}\\times1.5=3.75$ V.'}));
     s.append(PYQ({id:'pyq-pot05',src:'AIEEE 2005',
       q:'A cell balances at 240 cm. Shunted by 2 Ω it balances at 120 cm. The internal resistance of the cell is:',
       opts:[{t:'1 Ω'},{t:'2 Ω',ok:true},{t:'4 Ω'},{t:'5 Ω'}],
@@ -1486,40 +2018,74 @@ section({id:'potentiometer',n:18,day:'LECTURE 8 · MEASUREMENT',title:'Potentiom
 section({id:'meters',n:19,day:'LECTURE 8 · MEASUREMENT',title:'Galvanometer → Ammeter & Voltmeter',
   crumb:'Shunt for current · series-R for voltage · loading errors',
   build(s,B){
-    s.append(B.lead('A galvanometer is a current detector ($i_c\\propto\\theta$) that handles only a tiny full-scale current $I_g$. To turn it into a meter we add one resistor.'));
+    s.append(B.lead('A galvanometer is a current detector. To turn it into a meter we add one resistor.'));
+    s.append(B.defn('The coil — two facts','(1) deflection is proportional to the coil current, $i_c\\propto\\theta$ (a <b>linear</b> scale); (2) the full-scale current is <b>very small</b> — microamps to milliamps (e.g. $10\\,\\mu$A or $1$ mA $=10^{-3}$ A). Fixing the added resistor makes the whole line current/voltage $\\propto\\theta$ too.'));
     s.append(B.defn('Into an ammeter','Add a small <b>shunt</b> $S$ in parallel so most current bypasses the coil. An ideal ammeter has zero resistance and goes in <b>series</b>.'));
     s.append(B.key('S=\\dfrac{I_g\\,G}{I-I_g}\\qquad(\\text{small}\\Rightarrow R_{ammeter}\\ \\text{tiny})','ammeter'));
+    s.append(B.deriv([
+      ['i_c=\\dfrac{S}{S+G}\\,I','current divider — the coil takes a fixed fraction, so $I\\propto\\theta$'],
+      ['S=\\dfrac{G}{\\,I/I_g-1\\,}=\\dfrac{I_g\\,G}{I-I_g}','set $i_c=I_g$ at full-scale $I$ and solve'],
+      ['I_g\\ll I\\Rightarrow S\\ll G\\Rightarrow R_{eq}=S\\Vert G<S','the ammeter\'s net resistance is even smaller than $S$'],
+    ]));
     s.append(B.defn('Into a voltmeter','Add a large resistance $R$ in <b>series</b>. An ideal voltmeter has infinite resistance and goes in <b>parallel</b>.'));
     s.append(B.key('R=\\dfrac{V}{I_g}-G\\qquad(\\text{large}\\Rightarrow R_{voltmeter}\\ \\text{huge})','voltmeter'));
-    s.append(B.defn('Loading error','A real ammeter ($R_A\\ne0$) and voltmeter ($R_V\\ne\\infty$) disturb the circuit. To find a reading, replace the meter by its resistance and recompute.'));
-
-    Demo(s,{title:'Convert the galvanometer',tag:'find S or R',aspect:0.46,build(api){
+    s.append(B.deriv([
+      ['V=I_g(G+R)','same coil current sets the full-scale voltage; $V\\propto\\theta$'],
+      ['R=\\dfrac{V}{I_g}-G','solve for the series resistor'],
+      ['I_g\\ \\text{small}\\Rightarrow R\\ \\text{large}\\Rightarrow R_{voltmeter}\\ \\text{very large (finite)}','an ideal voltmeter would be infinite'],
+    ]));
+    Demo(s,{title:'Convert the galvanometer',tag:'shunt in parallel (ammeter) · R in series (voltmeter)',aspect:0.52,build(api){
       let mode='amm',G=100,Ig=1,rangeI=5,rangeV=100;
       api.seg({label:'build a…',value:'amm',opts:[{t:'Ammeter (shunt)',v:'amm'},{t:'Voltmeter (series R)',v:'volt'}],on:v=>mode=v});
       api.slider({label:'coil G',min:20,max:200,step:10,value:100,fmt:v=>v+' Ω',on:v=>G=v});
       api.slider({label:'full-scale I_g',min:0.5,max:5,step:0.5,value:1,fmt:v=>v.toFixed(1)+' mA',on:v=>Ig=v});
       api.slider({label:'range',min:1,max:200,step:1,value:5,fmt:v=>mode==='amm'?v+' mA':v+' V',on:v=>{rangeI=v;rangeV=v;}});
-      const cAdd=api.chip('add','key'),cEq=api.chip('meter resistance','vec');
-      api.loop(t=>{const ctx=api.ctx,W=api.W,H=api.H,cy=H*0.5;ctx.clearRect(0,0,W,H);
-        // galvanometer circle
-        const gx=W*0.42;ctx.fillStyle='#0a0e13';ctx.beginPath();ctx.arc(gx,cy,20,0,7);ctx.fill();
-        ctx.strokeStyle=CO.neon;ctx.lineWidth=2;ctx.beginPath();ctx.arc(gx,cy,20,0,7);ctx.stroke();
-        glowText(ctx,'G',gx,cy,CO.neon,14,'center');glowText(ctx,G+'Ω',gx,cy+30,CO.muted,10,'center');
-        ctx.strokeStyle=CO.muted;ctx.lineWidth=1.4;ctx.beginPath();ctx.moveTo(W*0.1,cy);ctx.lineTo(gx-20,cy);ctx.moveTo(gx+20,cy);ctx.lineTo(W*0.9,cy);ctx.stroke();
+      const cAdd=api.chip('add','key'),cEq=api.chip('meter resistance','vec'),cSplit=api.chip('current split','def');
+      const coil=(ctx,x,y,r)=>{ctx.fillStyle='#0a0e13';ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.fill();
+        ctx.strokeStyle=CO.neon;ctx.lineWidth=2;ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.stroke();
+        glowText(ctx,'G',x,y,CO.neon,13,'center');glowText(ctx,G+'Ω',x,y+r+11,CO.muted,9,'center');};
+      const dot=(ctx,x,y)=>{ctx.fillStyle=CO.ink;ctx.beginPath();ctx.arc(x,y,3.5,0,7);ctx.fill();};
+      api.loop(()=>{const ctx=api.ctx,W=api.W,H=api.H,cy=H*0.46;ctx.clearRect(0,0,W,H);
+        const wire=(x1,y1,x2,y2,col,w)=>{ctx.strokeStyle=col||CO.muted;ctx.lineWidth=w||1.6;ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();};
         if(mode==='amm'){
-          const S=(Ig*G)/(rangeI-Ig); const Req=(G*S)/(G+S);
-          // shunt arc in parallel
-          ctx.strokeStyle=CO.vec;ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(gx-20,cy);ctx.quadraticCurveTo(gx,cy+44,gx+20,cy);ctx.stroke();
-          glowText(ctx,'shunt S',gx,cy+50,CO.vec,11,'center');
-          cAdd.set('S = '+S.toFixed(3)+' Ω (parallel)');cEq.set('≈ '+Req.toFixed(3)+' Ω (tiny)');
+          const N1=W*0.34,N2=W*0.66,up=cy-34,lo=cy+34;
+          arrow(ctx,W*0.06,cy,N1,cy,CO.vec,3);arrow(ctx,N2,cy,W*0.94,cy,CO.vec,3);
+          dot(ctx,N1,cy);dot(ctx,N2,cy);
+          glowText(ctx,'I',W*0.16,cy-13,CO.vec,12,'center');glowText(ctx,'I',W*0.84,cy-13,CO.vec,12,'center');
+          // upper branch: coil takes the tiny current
+          wire(N1,cy,N1,up);wire(N1,up,W*0.5-20,up);coil(ctx,W*0.5,up,18);wire(W*0.5+20,up,N2,up);wire(N2,up,N2,cy);
+          arrow(ctx,N1+16,up,W*0.5-24,up,CO.neon,1.5);glowText(ctx,'i_c  (tiny)',W*0.5,up-26,CO.neon,10,'center');
+          // lower branch: shunt carries most of the current
+          wire(N1,cy,N1,lo);wire(N1,lo,W*0.5-24,lo);
+          ctx.strokeStyle=CO.vec;ctx.lineWidth=2.6;ctx.strokeRect(W*0.5-24,lo-11,48,22);
+          wire(W*0.5+24,lo,N2,lo);wire(N2,lo,N2,cy);
+          arrow(ctx,N1+16,lo,W*0.5-26,lo,CO.vec,3.6);glowText(ctx,'shunt  S — carries  I − i_c',W*0.5,lo+26,CO.vec,11,'center');
+          if(rangeI<=Ig){cAdd.set('range must exceed I_g');cEq.set('— (you can only EXTEND the range)');cSplit.set('—');}
+          else{const S=(Ig*G)/(rangeI-Ig),Req=(G*S)/(G+S);
+            cAdd.set('S = '+S.toFixed(3)+' Ω (parallel)');cEq.set('≈ '+Req.toFixed(3)+' Ω (tiny)');
+            cSplit.set('coil '+Ig.toFixed(1)+' mA : shunt '+(rangeI-Ig).toFixed(1)+' mA');}
         } else {
-          const R=rangeV/(Ig/1000)-G; const Req=R+G;
-          ctx.strokeStyle=CO.vec;ctx.lineWidth=2;ctx.strokeRect(gx+W*0.18-22,cy-9,44,18);glowText(ctx,'series R',gx+W*0.18,cy-18,CO.vec,11,'center');
-          cAdd.set('R = '+R.toFixed(0)+' Ω (series)');cEq.set('≈ '+Req.toFixed(0)+' Ω (huge)');
+          const N1=W*0.28,N2=W*0.80;
+          arrow(ctx,W*0.05,cy,N1,cy,CO.vec,2.6);dot(ctx,N1,cy);
+          coil(ctx,W*0.42,cy,18);
+          wire(N1,cy,W*0.42-18,cy);wire(W*0.42+18,cy,W*0.58,cy);
+          ctx.strokeStyle=CO.vec;ctx.lineWidth=2.6;ctx.strokeRect(W*0.58,cy-11,W*0.14,22);glowText(ctx,'series  R',W*0.58+W*0.07,cy-19,CO.vec,11,'center');
+          wire(W*0.72,cy,N2,cy);dot(ctx,N2,cy);arrow(ctx,N2,cy,W*0.95,cy,CO.vec,2.6);
+          glowText(ctx,'I_g through coil & R',W*0.16,cy-13,CO.vec,11,'center');
+          glowText(ctx,'connect this pair across the two points (in parallel)',W*0.5,H*0.82,CO.muted,11,'center');
+          const Vg=Ig*G/1000;
+          if(rangeV<=Vg){cAdd.set('range must exceed I_g·G');cEq.set('— ('+Vg.toFixed(2)+' V is the coil drop)');cSplit.set('—');}
+          else{const R=rangeV/(Ig/1000)-G,Req=R+G;
+            cAdd.set('R = '+R.toFixed(0)+' Ω (series)');cEq.set('≈ '+Req.toFixed(0)+' Ω (huge)');
+            cSplit.set('same I_g through coil and R');}
         }
       });
     }});
 
+    s.append(Predict({id:'p-galv-eg',
+      q:'<b>Worked example.</b> A galvanometer has $G=100\\,\\Omega$, full-scale $I_g=50\\,\\mu$A. The series $R$ for a $0$–$50$ V voltmeter and the shunt $S$ for a $0$–$10$ mA ammeter are about:',
+      opts:[{t:'$R\\approx10^{6}\\,\\Omega,\\ S\\approx0.5\\,\\Omega$',ok:true},{t:'$R\\approx10^{3}\\,\\Omega,\\ S\\approx100\\,\\Omega$'},{t:'$R\\approx50\\,\\Omega,\\ S\\approx2\\,\\Omega$'},{t:'$R\\approx10^{6}\\,\\Omega,\\ S\\approx100\\,\\Omega$'}],
+      ans:'Voltmeter: $R=\\dfrac{V}{I_g}-G=\\dfrac{50}{50\\times10^{-6}}-100=10^{6}-100\\approx10^{6}\\,\\Omega$. Ammeter: $\\dfrac{S}{S+100}(10\\,\\text{mA})=50\\,\\mu\\text{A}\\Rightarrow\\dfrac{S+100}{S}=200\\Rightarrow S=\\dfrac{100}{199}\\approx0.5\\,\\Omega$.'}));
     s.append(PYQ({id:'pyq-galv24',src:'JEE Main 2024',
       q:'A galvanometer (50 Ω, full-scale 5 mA) becomes a 0–100 V voltmeter with a series resistance of:',
       opts:[{t:'5975 Ω'},{t:'19950 Ω',ok:true},{t:'20050 Ω'},{t:'19500 Ω'}],
@@ -1530,6 +2096,89 @@ section({id:'meters',n:19,day:'LECTURE 8 · MEASUREMENT',title:'Galvanometer →
       opts:[{t:'0.5 Ω'},{t:'2.5 Ω'},{t:'10 Ω'},{t:'25 Ω',ok:true}],
       sol:'$S=\\dfrac{I_g G}{I-I_g}=\\dfrac{1\\times100}{5-1}=25\\,\\Omega$.',
       trap:'Divide by $(I-I_g)$, not $I$.'}));
+  }});
+
+/* ---------- §19★  AMMETER, VOLTMETER & VERIFYING OHM'S LAW ---------- */
+section({id:'verifyohm',n:'19★',day:'LECTURE 8 · MEASUREMENT',title:"Ammeter, Voltmeter & Verifying Ohm's Law",
+  crumb:'Ideal A = 0 Ω (series) · ideal V = ∞ (parallel) · $R_{\\text{meas}}=\\dfrac{V}{i}$',
+  note:'replace each meter by its resistance',
+  build(s,B){
+    s.append(B.lead('Real meters are imperfect, and a careful measurement must account for them. The master technique is one line: <b>to find a meter\'s reading, replace it by its own resistance and re-solve the circuit.</b>'));
+    s.append(B.defn('Ammeter','Measures the current in the branch it sits in, so it goes in <b>series</b>. An <b>ideal ammeter has zero resistance</b>; a real one has a small $R_A$. Replace it by $R_A$ and the current through that resistor is its reading.'));
+    s.append(B.defn('Voltmeter','Measures the p.d. across two points, so it goes in <b>parallel</b>. An <b>ideal voltmeter has infinite resistance</b>; a real one has a large but finite $R_V$. Replace it by $R_V$ and the p.d. across it is its reading.'));
+
+    s.append(B.h('<div style="font-family:var(--hand);color:var(--def);font-size:19px;margin:22px 0 4px">Verifying Ohm\'s law</div>'));
+    s.append(B.p('Feed an unknown $R$ from a cell $(\\varepsilon,r)$ through an <b>ammeter</b> $R_A$ in series, with a <b>voltmeter</b> $R_V$ in parallel across $R$. Vary the source and plot voltmeter reading against ammeter reading — a straight line through the origin confirms Ohm\'s law, and its slope is the measured resistance:'));
+    s.append(B.key('R_{\\text{measured}}=\\dfrac{\\text{voltmeter reading}}{\\text{ammeter reading}}=\\dfrac{V}{i}','verify Ohm'));
+    s.append(B.p('But the voltmeter quietly draws its own current, so the ammeter reads the <i>line</i> current $i_A$ (through $R$ <b>and</b> the voltmeter). Working it out:'));
+    s.append(B.deriv([
+      ['i_A=\\dfrac{\\varepsilon}{\\,r+R_A+\\frac{RR_V}{R+R_V}\\,}','ammeter reads the line current'],
+      ['V_V=i_A\\cdot\\dfrac{RR_V}{R+R_V}','voltmeter reads the drop across $R\\Vert R_V$'],
+      ['\\dfrac{V_V}{i_A}=\\dfrac{RR_V}{R+R_V}','the ratio is independent of $R_A$ and $r$'],
+    ]));
+    s.append(B.key('R_{\\text{measured}}=\\dfrac{RR_V}{R+R_V}=R\\Vert R_V\\ \\xrightarrow{\\,R_V\\to\\infty\\,}\\ R','systematic error'));
+    s.append(B.p('So the only systematic error is the <b>finite voltmeter resistance</b> — it always makes $R$ read a little <i>low</i> (you measure $R\\Vert R_V$). The fix: a voltmeter with $R_V\\gg R$.'));
+
+    Demo(s,{title:'Verify Ohm’s law — and see the meter error',tag:'raise R_V → measured R → true R',aspect:0.52,build(api){
+      let R=20,RV=2000,RA=0.5,eps=10; const r=1;
+      api.slider({label:'unknown R',min:5,max:100,step:5,value:20,fmt:v=>v+' Ω',on:v=>R=v});
+      api.slider({label:'voltmeter R_V',min:50,max:5000,step:50,value:2000,fmt:v=>v+' Ω',on:v=>RV=v});
+      api.slider({label:'ammeter R_A',min:0,max:5,step:0.5,value:0.5,fmt:v=>v.toFixed(1)+' Ω',on:v=>RA=v});
+      api.slider({label:'source ε',min:2,max:20,step:1,value:10,fmt:v=>v+' V',on:v=>eps=v});
+      const cI=api.chip('ammeter i','vec'),cV=api.chip('voltmeter V','key'),cM=api.chip('R = V/i','key'),cE=api.chip('error vs true R','ratta');
+      api.loop(()=>{const ctx=api.ctx,W=api.W,H=api.H;ctx.clearRect(0,0,W,H);
+        const Rp=R*RV/(R+RV), iA=eps/(r+RA+Rp), VV=iA*Rp, Rm=VV/iA, err=(Rm-R)/R*100;
+        const wire=(x1,y1,x2,y2)=>{ctx.strokeStyle=CO.muted;ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();};
+        // ---- left: complete circuit ----
+        const Lx=W*0.07,Rx=W*0.47,topY=H*0.18,botY=H*0.74, midY=(topY+botY)/2;
+        const rX=Lx+(Rx-Lx)*0.40, aX=Lx+(Rx-Lx)*0.82;
+        // top branch: lead → R → ammeter → corner, with line-current arrow
+        arrow(ctx,Lx,topY,rX-20,topY,CO.vec,1.8);glowText(ctx,'i',Lx+(rX-20-Lx)/2,topY-9,CO.vec,11,'center');
+        ctx.strokeStyle=CO.neon;ctx.lineWidth=2;ctx.strokeRect(rX-20,topY-9,40,18);glowText(ctx,'R',rX,topY-18,CO.neon,12,'center');
+        wire(rX+20,topY,aX-12,topY);
+        ctx.fillStyle='#0a0e13';ctx.beginPath();ctx.arc(aX,topY,13,0,7);ctx.fill();ctx.strokeStyle=CO.vec;ctx.lineWidth=1.8;ctx.beginPath();ctx.arc(aX,topY,13,0,7);ctx.stroke();glowText(ctx,'A',aX,topY,CO.vec,12,'center');
+        glowText(ctx,'R_A',aX,topY-22,CO.vec,9,'center');
+        wire(aX+13,topY,Rx,topY);
+        wire(Lx,topY,Lx,botY);wire(Rx,topY,Rx,botY);
+        // bottom branch: cell (ε, r)
+        const bx=(Lx+Rx)/2;
+        wire(Lx,botY,bx-18,botY);wire(bx+18,botY,Rx,botY);
+        ctx.strokeStyle=CO.ink;ctx.lineWidth=1.4;ctx.beginPath();ctx.moveTo(bx-10,botY-11);ctx.lineTo(bx-10,botY+11);ctx.stroke();
+        ctx.lineWidth=3.4;ctx.beginPath();ctx.moveTo(bx+2,botY-7);ctx.lineTo(bx+2,botY+7);ctx.stroke();
+        glowText(ctx,'ε, r',bx,botY+16,CO.def,11,'center');
+        // voltmeter hung across R only (ammeter stays outside this loop)
+        const vY=midY+H*0.06, vX=rX;
+        wire(rX-20,topY,rX-20,vY);wire(rX+20,topY,rX+20,vY);
+        wire(rX-20,vY,vX-13,vY);wire(vX+13,vY,rX+20,vY);
+        ctx.fillStyle='#0a0e13';ctx.beginPath();ctx.arc(vX,vY,13,0,7);ctx.fill();ctx.strokeStyle=CO.key;ctx.lineWidth=1.8;ctx.beginPath();ctx.arc(vX,vY,13,0,7);ctx.stroke();glowText(ctx,'V',vX,vY,CO.key,12,'center');
+        glowText(ctx,'R_V  (across R)',vX,vY+24,CO.key,9,'center');
+        // ---- right: V–I graph ----
+        const gx0=W*0.58,gy0=H*0.80,gx1=W*0.96,gy1=H*0.12, gw=gx1-gx0, gh=gy0-gy1;
+        ctx.strokeStyle=CO.line;ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(gx0,gy1);ctx.lineTo(gx0,gy0);ctx.lineTo(gx1,gy0);ctx.stroke();
+        glowText(ctx,'V',gx0-4,gy1-2,CO.muted,12,'right');glowText(ctx,'i',gx1,gy0+14,CO.muted,12,'right');
+        const imax=iA*1.7+1e-6, Vmax=R*imax, sx=gw/imax, sy=gh/Vmax;
+        const lineTo=(slope,col,dash)=>{ctx.strokeStyle=col;ctx.lineWidth=2;if(dash)ctx.setLineDash([4,4]);
+          let iEnd=imax,vEnd=slope*iEnd; if(vEnd>Vmax){vEnd=Vmax;iEnd=vEnd/slope;}
+          ctx.beginPath();ctx.moveTo(gx0,gy0);ctx.lineTo(gx0+iEnd*sx,gy0-vEnd*sy);ctx.stroke();ctx.setLineDash([]);};
+        lineTo(R,'rgba(125,138,153,.7)',true);      // true Ohm line
+        lineTo(Rm,CO.neon,false);                    // measured line
+        const px=gx0+Math.min(iA,imax)*sx, py=gy0-Math.min(VV,Vmax)*sy;
+        ctx.fillStyle=CO.key;ctx.shadowColor=CO.key;ctx.shadowBlur=8;ctx.beginPath();ctx.arc(px,py,4,0,7);ctx.fill();ctx.shadowBlur=0;
+        glowText(ctx,'measured slope = V/i',gx0+gw*0.10,gy1+12,CO.neon,10,'left');
+        glowText(ctx,'true R (dashed)',gx0+gw*0.10,gy1+28,CO.muted,10,'left');
+        cI.set(iA.toFixed(3)+' A');cV.set(VV.toFixed(2)+' V');cM.set(Rm.toFixed(2)+' Ω');cE.set(err.toFixed(1)+' %  (reads R∥R_V)');
+      });
+    }});
+
+    s.append(Predict({id:'p-verifyohm',
+      q:'Measuring a $20\\,\\Omega$ resistor, the voltmeter ($R_V=380\\,\\Omega$) sits across $R$ while the ammeter reads the line current. The measured $R=V/i$ is:',
+      opts:[{t:'$19\\,\\Omega$',ok:true},{t:'$20\\,\\Omega$'},{t:'$21\\,\\Omega$'},{t:'$400\\,\\Omega$'}],
+      ans:'The voltmeter loads $R$, so the meters report $R\\Vert R_V=\\dfrac{20\\times380}{20+380}=19\\,\\Omega$ — a $5\\%$ under-reading, independent of $R_A$ and $r$. A larger $R_V$ shrinks the gap.'}));
+    s.append(PYQ({id:'pyq-ammeter-load',src:'JEE Main 2021',
+      q:'A 100 Ω resistor carries current measured by an ammeter of resistance 4 Ω in series. The ammeter reading is what fraction of the true (ammeter-free) current?',
+      opts:[{t:'≈ 0.96',ok:true},{t:'≈ 1.04'},{t:'≈ 0.25'},{t:'exactly 1'}],
+      sol:'With the ammeter, $i=\\dfrac{\\varepsilon}{100+4}$ vs true $\\dfrac{\\varepsilon}{100}$; ratio $=\\dfrac{100}{104}\\approx0.96$.',
+      trap:'A real ammeter always reads a little low — its $R_A$ adds to the loop.'}));
   }});
 
 /* ---------- §20  RESISTANCE OF SHELLS (advanced geometry) ---------- */
@@ -1555,18 +2204,35 @@ section({id:'shells',n:20,day:'LECTURE 9 · ADVANCED GEOMETRY',title:'Resistance
         const bb=Math.max(a+1,b), sc=Math.min(W,H)*0.45/bb;
         // shells
         if(geo==='sph'){
+          // concentric spherical shells, current sprays radially in every direction
           ctx.strokeStyle='rgba(52,216,238,.25)';for(let r=a;r<=bb;r+=0.6){ctx.lineWidth=1;ctx.beginPath();ctx.arc(cx,cy,r*sc,0,7);ctx.stroke();}
           ctx.strokeStyle=CO.neon;ctx.lineWidth=2;ctx.beginPath();ctx.arc(cx,cy,a*sc,0,7);ctx.stroke();
           ctx.strokeStyle=CO.def;ctx.beginPath();ctx.arc(cx,cy,bb*sc,0,7);ctx.stroke();
+          for(let k=0;k<8;k++){const ang=k/8*7;arrow(ctx,cx+Math.cos(ang)*a*sc,cy+Math.sin(ang)*a*sc,
+            cx+Math.cos(ang)*bb*sc,cy+Math.sin(ang)*bb*sc,'rgba(255,159,28,.5)',1.2);}
+          glowText(ctx,'a',cx+a*sc*0.7,cy-6,CO.neon,12,'center');glowText(ctx,'b',cx+bb*sc-6,cy-8,CO.def,12,'center');
         } else {
-          ctx.strokeStyle='rgba(52,216,238,.25)';for(let r=a;r<=bb;r+=0.6){ctx.lineWidth=1;ctx.beginPath();ctx.arc(cx,cy,r*sc,0,7);ctx.stroke();}
-          ctx.strokeStyle=CO.neon;ctx.lineWidth=2;ctx.beginPath();ctx.arc(cx,cy,a*sc,0,7);ctx.stroke();
-          ctx.strokeStyle=CO.def;ctx.beginPath();ctx.arc(cx,cy,bb*sc,0,7);ctx.stroke();
+          // coaxial cylinder — longitudinal section: a pipe of length l around a central axis; current flows radially OUT through the wall
+          const half=Math.min(W*0.34,H*0.34),yA=a*sc,yB=bb*sc;
+          // wall material (shaded bands between inner radius a and outer radius b, top & bottom)
+          ctx.fillStyle='rgba(52,216,238,.12)';
+          ctx.fillRect(cx-half,cy-yB,2*half,yB-yA);ctx.fillRect(cx-half,cy+yA,2*half,yB-yA);
+          // central axis (dashed)
+          ctx.strokeStyle=CO.muted;ctx.setLineDash([6,5]);ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(cx-half-12,cy);ctx.lineTo(cx+half+12,cy);ctx.stroke();ctx.setLineDash([]);
+          glowText(ctx,'axis',cx-half-16,cy,CO.muted,10,'right');
+          // inner walls (a) neon; outer walls (b) green; ends closed so it reads as a solid tube
+          ctx.strokeStyle=CO.neon;ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(cx-half,cy-yA);ctx.lineTo(cx+half,cy-yA);ctx.moveTo(cx-half,cy+yA);ctx.lineTo(cx+half,cy+yA);ctx.stroke();
+          ctx.strokeStyle=CO.def;ctx.beginPath();ctx.moveTo(cx-half,cy-yB);ctx.lineTo(cx+half,cy-yB);ctx.moveTo(cx-half,cy+yB);ctx.lineTo(cx+half,cy+yB);
+          ctx.moveTo(cx-half,cy-yB);ctx.lineTo(cx-half,cy-yA);ctx.moveTo(cx+half,cy-yB);ctx.lineTo(cx+half,cy-yA);
+          ctx.moveTo(cx-half,cy+yA);ctx.lineTo(cx-half,cy+yB);ctx.moveTo(cx+half,cy+yA);ctx.lineTo(cx+half,cy+yB);ctx.stroke();
+          // radial current arrows through the wall thickness (outward)
+          for(let k=-2;k<=2;k++){const xx=cx+k*half*0.45;
+            arrow(ctx,xx,cy-yA,xx,cy-yB,'rgba(255,159,28,.6)',1.4);arrow(ctx,xx,cy+yA,xx,cy+yB,'rgba(255,159,28,.6)',1.4);}
+          // dimension labels
+          glowText(ctx,'a',cx+half+10,cy-yA,CO.neon,12,'left');glowText(ctx,'b',cx+half+10,cy-yB,CO.def,12,'left');
+          ctx.strokeStyle=CO.muted;ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(cx-half,cy+yB+14);ctx.lineTo(cx+half,cy+yB+14);ctx.stroke();
+          glowText(ctx,'length l',cx,cy+yB+24,CO.muted,11,'center');
         }
-        // radial current arrows
-        for(let k=0;k<8;k++){const ang=k/8*7;arrow(ctx,cx+Math.cos(ang)*a*sc,cy+Math.sin(ang)*a*sc,
-          cx+Math.cos(ang)*bb*sc,cy+Math.sin(ang)*bb*sc,'rgba(255,159,28,.5)',1.2);}
-        glowText(ctx,'a',cx+a*sc*0.7,cy-6,CO.neon,12,'center');glowText(ctx,'b',cx+bb*sc-6,cy-8,CO.def,12,'center');
         const R = geo==='sph' ? rho/(4*Math.PI)*(1/a-1/bb) : rho/(2*Math.PI*L)*Math.log(bb/a);
         const Rinf = geo==='sph' ? rho/(4*Math.PI)*(1/a) : Infinity;
         cR.set(R.toFixed(3)+' ·');
@@ -1669,9 +2335,9 @@ const QBANK_B=[
  trap:'One nodal equation beats three mesh equations.'},
 {id:'b-q19d',src:'JEE Main 2019',topic:'kirchhoff',diff:'hard',type:'mcq',
  q:'Three parallel branches between a and b: [2 V + 1 Ω], [4 V + 2 Ω], [4 V + 2 Ω] (all EMFs aiding a→b). V_ab ≈',
- opts:['2.7 V','2.3 V','3.7 V','3.3 V'],answer:3,
- sol:'Millman: V = (2/1 + 4/2 + 4/2)/(1/1 + 1/2 + 1/2) = 6/1.5 ≈ 3.3 V.',
- trap:'Millman = nodal analysis in one line.'},
+ opts:['2.7 V','3.0 V','3.7 V','3.3 V'],answer:1,
+ sol:'Millman: V = (2/1 + 4/2 + 4/2)/(1/1 + 1/2 + 1/2) = 6/2 = 3.0 V. The denominator is the sum of conductances, 1 + 1/2 + 1/2 = 2 (not 1.5).',
+ trap:'Σ(1/r) = 2, not 1.5 — dropping a branch conductance gives the wrong 3.3 V.'},
 {id:'b-q25d',src:'JEE Main 2025',topic:'kirchhoff',diff:'med',type:'mcq',
  q:'A 0.9 V cell drives a potentiometer wire of total resistance 1 Ω. The slider is at the middle and 2 Ω is connected from the slider to one end. Current through the cell =',
  opts:['1.35 A','0.9 A','1.0 A','0.3 A'],answer:2,
@@ -1842,7 +2508,7 @@ section({id:'arena',n:21,day:'PRACTICE · JEE + NCERT',title:'PYQ & NCERT Practi
     const cnt=el('span',{class:'arena-count'});bar.append(cnt);
     s.append(bar,list);
     render();
-    s.append(B.h('<div class="scrumb" style="margin-top:24px">Bank: AIEEE/JEE Main 2002–2026 + JEE Advanced-level classics + NCERT exercises, answer-verified. More topics (Wheatstone bridge, meter bridge, potentiometer, galvanometer) arrive with the next lectures.</div>'));
+    s.append(B.h('<div class="scrumb" style="margin-top:24px">Bank: AIEEE/JEE Main 2002–2026 + JEE Advanced-level classics + NCERT exercises, answer-verified. Use the filter chips above to drill into any chapter topic — Wheatstone bridge, meter bridge, potentiometer and galvanometer are all included.</div>'));
   }});
 /* ---------- boot ---------- */
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot);
